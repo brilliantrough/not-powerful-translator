@@ -15,12 +15,7 @@ from types import MethodType
 
 sys.path.append(".")
 
-import json
-import os
 import time
-
-# to import Union
-from time import sleep
 
 from PySide6.QtCore import (
     QObject,
@@ -44,7 +39,6 @@ from PySide6.QtGui import (
     QShowEvent,
     QTextBlockFormat,
     QTextCursor,
-    QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -55,7 +49,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtNetwork import QNetworkProxyFactory
 
-import icon_rc
+import icon_rc  # noqa: F401  # registers Qt :/ resources
 from getinfo import InfoPopup
 from mainwindow_ui import Ui_MainWindow
 from menu.settings_manager import SettingsManager
@@ -71,7 +65,6 @@ from utils.settings import (
     RuntimeSettings,
     Settings,
     WindowSettings,
-    get_MOUSE_LISTEN_KEEP_GOING,
     set_MOUSE_LISTEN_KEEP_GOING,
     setProxy,
 )

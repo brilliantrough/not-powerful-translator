@@ -15,7 +15,7 @@ import threading
 import time
 
 from pynput import mouse
-from pynput.keyboard import Controller, GlobalHotKeys, Key, KeyCode
+from pynput.keyboard import Controller, GlobalHotKeys, Key
 from pyperclip import copy, paste
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QCursor
@@ -232,7 +232,7 @@ class MouseListener(QThread):
         for key in modifier_keys:
             try:
                 self.keyboard.release(key)
-            except:
+            except Exception:
                 pass
 
     def pause(self):
@@ -268,7 +268,7 @@ class MouseListener(QThread):
                 )
                 join_thread.start()
                 join_thread.join(timeout=0.5)  # 等待最多1秒
-            except:
+            except Exception:
                 pass  # 忽略任何可能的异常
 
         print("mouseListener quit 2")
@@ -281,7 +281,7 @@ class MouseListener(QThread):
                 join_thread.daemon = True
                 join_thread.start()
                 join_thread.join(timeout=0.5)
-            except:
+            except Exception:
                 pass
 
         print("mouseListener quit 3")

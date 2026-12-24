@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtCore import Qt, QIODevice, QSaveFile
-import icon_rc
+import icon_rc  # noqa: F401  # registers Qt :/ resources
 
 
 class SwitchImage(QWidget):

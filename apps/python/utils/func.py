@@ -3,7 +3,6 @@ import time
 from utils.settings import (
     GlobalConditionVariables,
     MutableSharedSettings,
-    get_MOUSE_LISTEN_KEEP_GOING,
     set_MOUSE_LISTEN_KEEP_GOING,
 )
 

@@ -10,3 +10,5 @@ Copyright (c) 2023 by {brilliantrough pzyinnju@163.com}, All Rights Reserved.
 '''
 
 from utils.trans_engine.google_trans import Google
+
+__all__ = ["Google"]

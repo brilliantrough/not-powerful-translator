@@ -1,8 +1,8 @@
 import sys
 from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QPushButton, QVBoxLayout, QLabel, QHBoxLayout
 from PySide6.QtGui import QIcon
-from PySide6.QtCore import Signal, Slot
-import icon_rc
+from PySide6.QtCore import Signal
+import icon_rc  # noqa: F401  # registers Qt :/ resources
 
 API_CLASS: list = [["输入 APPID:", "输入密钥:"], ["输入 OPENAI_BASE_URL:","输入 OPENAI_API_KEY:"]]
 
