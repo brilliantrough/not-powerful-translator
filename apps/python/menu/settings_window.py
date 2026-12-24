@@ -1,9 +1,8 @@
 import sys
 
-from PyQt5.QtCore import Qt, pyqtSignal, QSize
-from PyQt5.QtGui import QFont, QIcon
-from PyQt5.QtWidgets import (
-    QAction,
+from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtGui import QAction, QFont, QIcon
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
@@ -13,6 +12,8 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMainWindow,
+    QMessageBox,
+    QScrollArea,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -21,10 +22,12 @@ from PyQt5.QtWidgets import (
 )
 
 from menu.settings_manager import SettingsManager
+from utils.settings import WindowSettings
+from utils.sst.OCR.backends import BACKENDS
 
 
 class SettingsPanel(QWidget):
-    settings_changed = pyqtSignal()  # Signal to notify when settings are changed
+    settings_changed = Signal()  # Signal to notify when settings are changed
 
     def __init__(self, settings_manager):
         super().__init__()
@@ -61,6 +64,7 @@ class SettingsPanel(QWidget):
         self.list_widget.addItem("服务设置")
         self.list_widget.addItem("窗口设置")
         self.list_widget.addItem("运行设置")
+        self.list_widget.addItem("OCR 设置")
         self.list_widget.setFont(QFont("SimSun", 18))
         self.list_widget.currentRowChanged.connect(self.display_settings)
 
@@ -95,6 +99,7 @@ class SettingsPanel(QWidget):
         self.create_service_settings()
         self.create_window_settings()
         self.create_runtime_settings()
+        self.create_ocr_settings()
 
         self.layout.addWidget(self.list_widget, 1)
         self.layout.addWidget(self.stacked_widget, 3)
@@ -249,15 +254,14 @@ class SettingsPanel(QWidget):
         engine_layout.addWidget(self.engine_combo)
 
         openai_base_layout = QHBoxLayout()
-        openai_base_label = QLabel("OpenAI API Base:", font=QFont("SimSun", 18))
+        openai_base_label = QLabel("OPENAI_BASE_URL:", font=QFont("SimSun", 18))
         self.openai_base_edit = QLineEdit()
-        openai_base_value = self.settings_manager.get_setting(
-            "service_settings", "OPENAI_API_BASE"
-        )
+        openai_base_value = self.settings_manager.get_openai_base_url()
         self.openai_base_edit.setText(openai_base_value)
+        self.openai_base_edit.setPlaceholderText("https://api.openai.com/v1")
         self.openai_base_edit.editingFinished.connect(
             lambda: self.update_setting(
-                "service_settings", "OPENAI_API_BASE", self.openai_base_edit.text()
+                "service_settings", "OPENAI_BASE_URL", self.openai_base_edit.text()
             )
         )
         openai_base_layout.addWidget(openai_base_label)
@@ -344,7 +348,7 @@ class SettingsPanel(QWidget):
         width_label = QLabel("窗口宽度:", font=QFont("SimSun", 18))
         self.width_spin = QSpinBox()
         self.width_spin.setRange(300, 1920)
-        width_value = self.settings_manager.get_setting("window_settings", "width")
+        width_value = self.settings_manager.get_setting("window_settings", "width", WindowSettings.WIDTH)
         self.width_spin.setValue(width_value)
         self.width_spin.valueChanged.connect(
             lambda val: self.update_setting("window_settings", "width", val)
@@ -356,7 +360,7 @@ class SettingsPanel(QWidget):
         height_label = QLabel("窗口高度:", font=QFont("SimSun", 18))
         self.height_spin = QSpinBox()
         self.height_spin.setRange(300, 1080)
-        height_value = self.settings_manager.get_setting("window_settings", "height")
+        height_value = self.settings_manager.get_setting("window_settings", "height", WindowSettings.HEIGHT)
         self.height_spin.setValue(height_value)
         self.height_spin.valueChanged.connect(
             lambda val: self.update_setting("window_settings", "height", val)
@@ -368,10 +372,10 @@ class SettingsPanel(QWidget):
         always_on_top_label = QLabel("始终置顶:", font=QFont("SimSun", 18))
         self.always_on_top_check = QCheckBox()
         always_on_top_value = self.settings_manager.get_setting(
-            "window_settings", "always_on_top"
+            "window_settings", "always_on_top", WindowSettings.ALWAYS_ON_TOP
         )
         self.always_on_top_check.setChecked(always_on_top_value)
-        self.always_on_top_check.stateChanged.connect(
+        self.always_on_top_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "window_settings", "always_on_top", self.always_on_top_check.isChecked()
             )
@@ -383,10 +387,10 @@ class SettingsPanel(QWidget):
         hide_input_label = QLabel("隐藏输入框:", font=QFont("SimSun", 18))
         self.hide_input_check = QCheckBox()
         hide_input_value = self.settings_manager.get_setting(
-            "window_settings", "hide_input"
+            "window_settings", "hide_input", WindowSettings.HIDE_INPUT
         )
         self.hide_input_check.setChecked(hide_input_value)
-        self.hide_input_check.stateChanged.connect(
+        self.hide_input_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "window_settings", "hide_input", self.hide_input_check.isChecked()
             )
@@ -398,7 +402,7 @@ class SettingsPanel(QWidget):
         hide_output_label = QLabel("隐藏输出框:", font=QFont("SimSun", 18))
         self.hide_output_check = QCheckBox()
         hide_output_value = self.settings_manager.get_setting(
-            "window_settings", "hide_output"
+            "window_settings", "hide_output", WindowSettings.HIDE_OUTPUT
         )
         self.hide_output_check.setChecked(hide_output_value)
         hide_output_layout.addWidget(hide_output_label)
@@ -408,10 +412,10 @@ class SettingsPanel(QWidget):
         simple_mode_label = QLabel("极简模式:", font=QFont("SimSun", 18))
         self.simple_mode_check = QCheckBox()
         simple_mode_value = self.settings_manager.get_setting(
-            "window_settings", "simple_mode"
+            "window_settings", "simple_mode", WindowSettings.SIMPLE_MODE
         )
         self.simple_mode_check.setChecked(simple_mode_value)
-        self.simple_mode_check.stateChanged.connect(
+        self.simple_mode_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "window_settings", "simple_mode", self.simple_mode_check.isChecked()
             )
@@ -443,7 +447,7 @@ class SettingsPanel(QWidget):
             "runtime_settings", "auto_hide"
         )
         self.auto_hide_check.setChecked(auto_hide_value)
-        self.auto_hide_check.stateChanged.connect(
+        self.auto_hide_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "runtime_settings", "auto_hide", self.auto_hide_check.isChecked()
             )
@@ -458,7 +462,7 @@ class SettingsPanel(QWidget):
             "runtime_settings", "cancel_mouse_backstage"
         )
         self.cancel_mouse_backstage_check.setChecked(cancel_mouse_backstage_value)
-        self.cancel_mouse_backstage_check.stateChanged.connect(
+        self.cancel_mouse_backstage_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "runtime_settings",
                 "cancel_mouse_backstage",
@@ -475,7 +479,7 @@ class SettingsPanel(QWidget):
             "runtime_settings", "use_select_text"
         )
         self.use_select_text_check.setChecked(use_select_text_value)
-        self.use_select_text_check.stateChanged.connect(
+        self.use_select_text_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "runtime_settings",
                 "use_select_text",
@@ -492,7 +496,7 @@ class SettingsPanel(QWidget):
             "runtime_settings", "use_mouse_listen"
         )
         self.use_mouse_listen_check.setChecked(use_mouse_listen_value)
-        self.use_mouse_listen_check.stateChanged.connect(
+        self.use_mouse_listen_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "runtime_settings",
                 "use_mouse_listen",
@@ -509,7 +513,7 @@ class SettingsPanel(QWidget):
             "runtime_settings", "use_button"
         )
         self.use_button_check.setChecked(use_button_value)
-        self.use_button_check.stateChanged.connect(
+        self.use_button_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "runtime_settings", "use_button", self.use_button_check.isChecked()
             )
@@ -524,7 +528,7 @@ class SettingsPanel(QWidget):
             "runtime_settings", "use_hotkey"
         )
         self.use_hotkey_check.setChecked(use_hotkey_value)
-        self.use_hotkey_check.stateChanged.connect(
+        self.use_hotkey_check.checkStateChanged.connect(
             lambda: self.update_setting(
                 "runtime_settings", "use_hotkey", self.use_hotkey_check.isChecked()
             )
@@ -543,6 +547,58 @@ class SettingsPanel(QWidget):
         widget.setFont(QFont("SimSun", 18))
         self.stacked_widget.addWidget(widget)
 
+    def create_ocr_settings(self):
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        self.ocr_backend_combo = QComboBox()
+        self.ocr_enhancement_combo = QComboBox()
+        for combo, title, key, remote, default in (
+            (self.ocr_backend_combo, "本地 OCR：", "backend", False, "tesseract"),
+            (self.ocr_enhancement_combo, "手动 API 增强：", "enhancement_backend", True, ""),
+        ):
+            label = QLabel(title)
+            label.setBuddy(combo)
+            combo.setAccessibleName(title)
+            if remote:
+                combo.addItem("不使用", "")
+            for backend, info in BACKENDS.items():
+                if info.remote == remote:
+                    combo.addItem(info.name + ("（预留）" if not info.implemented else ""), backend)
+            current = self.settings_manager.get_setting("ocr_settings", key, default)
+            index = combo.findData(current)
+            if index < 0:
+                combo.addItem(f"未知后端（{current}）", current)
+                index = combo.count() - 1
+            combo.setCurrentIndex(index)
+            combo.currentIndexChanged.connect(
+                lambda _, combo=combo, key=key: self.update_setting("ocr_settings", key, combo.currentData())
+            )
+            layout.addWidget(label)
+            layout.addWidget(combo)
+        self.ocr_status = QLabel()
+        self.ocr_status.setWordWrap(True)
+        layout.addWidget(self.ocr_status)
+        note = QLabel("选择只保存配置，不会安装模型或发出请求。API 增强仅预留手动入口，不自动上传或回退；其余后端尚未接入。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        self.ocr_backend_combo.currentIndexChanged.connect(self.update_ocr_status)
+        self.ocr_enhancement_combo.currentIndexChanged.connect(self.update_ocr_status)
+        self.update_ocr_status()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(widget)
+        self.stacked_widget.addWidget(scroll)
+
+    def update_ocr_status(self):
+        descriptions = []
+        for combo in (self.ocr_backend_combo, self.ocr_enhancement_combo):
+            backend = combo.currentData()
+            if backend:
+                info = BACKENDS.get(backend)
+                descriptions.append(f"{info.name}：{info.description}" if info else f"未知 OCR 后端：{backend}")
+        self.ocr_status.setText("\n".join(descriptions))
+
     def display_settings(self, index):
         self.stacked_widget.setCurrentIndex(index)
 
@@ -552,8 +608,8 @@ class SettingsPanel(QWidget):
 
 
 class SettingsWindow(QMainWindow):
-    closed = pyqtSignal()  # Signal to notify when the window is closed
-    settings_applied = pyqtSignal()  # Signal to notify when settings are applied
+    closed = Signal()  # Signal to notify when the window is closed
+    settings_applied = Signal()  # Signal to notify when settings are applied
 
     def __init__(self, settings_manager):
         super().__init__()
@@ -623,6 +679,11 @@ class SettingsWindow(QMainWindow):
 
     def applySettings(self):
         """Apply settings and notify the main window."""
+        try:
+            self.settings_panel.settings_manager.save_settings()
+        except OSError as error:
+            QMessageBox.warning(self, "保存失败", str(error))
+            return
         self.settings_applied.emit()  # Emit signal when settings are applied
         self.close()
 
@@ -695,7 +756,7 @@ def main():
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

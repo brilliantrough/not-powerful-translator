@@ -1,4 +1,4 @@
-"""
+r"""
 Author: brilliantrough pzyinnju@163.com
 Date: 2023-06-29 03:20:09
 LastEditors: brilliantrough pzyinnju@163.com
@@ -17,8 +17,8 @@ import time
 from pynput import mouse
 from pynput.keyboard import Controller, GlobalHotKeys, Key, KeyCode
 from pyperclip import copy, paste
-from PyQt5.QtCore import QThread, pyqtSignal
-from PyQt5.QtGui import QCursor
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QCursor
 
 from utils.mycls import Log
 from utils.settings import (
@@ -38,11 +38,11 @@ def on_activate():
 
 
 class MouseListener(QThread):
-    selectText = pyqtSignal(str)
-    popButton = pyqtSignal()
-    triggerHotkey = pyqtSignal()
-    clickOutsideButton = pyqtSignal(int, int)  # New signal
-    clickAutoHide = pyqtSignal(int, int)
+    selectText = Signal(str)
+    popButton = Signal()
+    triggerHotkey = Signal()
+    clickOutsideButton = Signal(int, int)  # New signal
+    clickAutoHide = Signal(int, int)
 
     def __init__(self):
         super(MouseListener, self).__init__()
@@ -82,11 +82,13 @@ class MouseListener(QThread):
         self.last_selected_text = (
             "" if sys.platform == "win32" else os.popen("xsel").read()
         )
-        while True:
+        while not self.stop:
             if not self.running:
                 time.sleep(1)
                 continue
             with GlobalConditionVariables.CV_MOUSE_LISTEN:
+                if self.stop:
+                    break
                 GlobalConditionVariables.CV_MOUSE_LISTEN.wait()
             if self.stop:
                 break
@@ -106,7 +108,8 @@ class MouseListener(QThread):
             print("use hotkey")
             set_MOUSE_LISTEN_KEEP_GOING(True)
             with GlobalConditionVariables.CV_BUTTON_KEY_LISTEN:
-                GlobalConditionVariables.CV_BUTTON_KEY_LISTEN.wait()
+                if not self.stop:
+                    GlobalConditionVariables.CV_BUTTON_KEY_LISTEN.wait()
 
     def translateButtonCondition(self):
         if not self.triggerTranslate:
@@ -120,7 +123,8 @@ class MouseListener(QThread):
             MutableSharedSettings.POP_BUTTON = True
             self.popButton.emit()
             with GlobalConditionVariables.CV_BUTTON_KEY_LISTEN:
-                GlobalConditionVariables.CV_BUTTON_KEY_LISTEN.wait()
+                if not self.stop:
+                    GlobalConditionVariables.CV_BUTTON_KEY_LISTEN.wait()
         if not get_MOUSE_LISTEN_KEEP_GOING():
             set_MOUSE_LISTEN_KEEP_GOING(True)
             return False

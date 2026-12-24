@@ -1,13 +1,13 @@
 import sys
-from PyQt5.QtWidgets import QApplication, QWidget, QLineEdit, QPushButton, QVBoxLayout, QLabel, QHBoxLayout
-from PyQt5.QtGui import QIcon
-from PyQt5.QtCore import pyqtSignal, pyqtSlot
+from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QPushButton, QVBoxLayout, QLabel, QHBoxLayout
+from PySide6.QtGui import QIcon
+from PySide6.QtCore import Signal, Slot
 import icon_rc
 
-API_CLASS: list = [["输入 APPID:", "输入密钥:"], ["输入 OPENAI_API_BASE:","输入 OPENAI_API_KEY:"]]
+API_CLASS: list = [["输入 APPID:", "输入密钥:"], ["输入 OPENAI_BASE_URL:","输入 OPENAI_API_KEY:"]]
 
 class InfoPopup(QWidget):
-    submitted = pyqtSignal(str, str, int)
+    submitted = Signal(str, str, int)
     def __init__(self, api_class: int):
         super().__init__()
         self.api_class = api_class
@@ -59,4 +59,4 @@ if __name__ == '__main__':
     app = QApplication(sys.argv)
     ex = InfoPopup()
     ex.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

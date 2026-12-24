@@ -1,6 +1,7 @@
 import sys
 from threading import Condition
 from typing import Union
+from PySide6.QtCore import QUrl
 
 from utils.trans_engine import Baidu, ChatGPT, DeepL, Google
 
@@ -10,7 +11,7 @@ ARGS_TUPLE = (
     lambda x: [],
     lambda x: [Settings.BAIDU_APP_ID, Settings.BAIDU_API_KEY],
     lambda x: [
-        Settings.OPENAI_API_BASE,
+        Settings.OPENAI_BASE_URL,
         Settings.OPENAI_API_KEY,
         Settings.STREAM,
         Settings.OPENAI_MODEL,
@@ -54,7 +55,7 @@ class WindowSettings:
 
 class Settings:
     OPENAI_API_KEY = ""
-    OPENAI_API_BASE = ""
+    OPENAI_BASE_URL = ""
     BAIDU_APP_ID = ""
     BAIDU_API_KEY = ""
     PROXY = ""
@@ -90,7 +91,9 @@ def setProxy(engine: Union[Google, DeepL, ChatGPT]):
         address (str): 代理地址
         port (int): 代理端口
     """
-    if Settings.PROXY_ADDRESS and Settings.PROXY_PORT:
-        engine.setProxy(address=Settings.PROXY_ADDRESS, port=Settings.PROXY_PORT)
+    address = Settings.PROXY or ""
+    proxy = QUrl(address if "://" in address else "http://" + address)
+    if proxy.host() and 0 < proxy.port() <= 65535:
+        engine.setProxy(address=proxy.host(), port=proxy.port())
     else:
         engine.setProxy(unset=True)

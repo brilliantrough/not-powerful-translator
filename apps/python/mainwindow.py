@@ -1,4 +1,4 @@
-"""
+r"""
 Author: brilliantrough pzyinnju@163.com
 Date: 2023-06-29 00:09:28
 LastEditors: brilliantrough pzyinnju@163.com
@@ -11,7 +11,6 @@ Copyright (c) 2023 by {brilliantrough pzyinnju@163.com}, All Rights Reserved.  "
 import re
 import sys
 import warnings
-from collections.abc import Iterable
 from types import MethodType
 
 sys.path.append(".")
@@ -23,17 +22,18 @@ import time
 # to import Union
 from time import sleep
 
-from PyQt5.QtCore import (
+from PySide6.QtCore import (
     QObject,
     QPoint,
     QSize,
     Qt,
     QThread,
     QUrl,
-    pyqtSignal,
-    pyqtSlot,
+    Signal,
+    Slot,
 )
-from PyQt5.QtGui import (
+from PySide6.QtGui import (
+    QAction,
     QCursor,
     QDesktopServices,
     QFocusEvent,
@@ -46,14 +46,14 @@ from PyQt5.QtGui import (
     QTextCursor,
     QTextFormat,
 )
-from PyQt5.QtWidgets import (
-    QAction,
+from PySide6.QtWidgets import (
     QApplication,
     QFontDialog,
     QInputDialog,
     QMainWindow,
     QMessageBox,
 )
+from PySide6.QtNetwork import QNetworkProxyFactory
 
 import icon_rc
 from getinfo import InfoPopup
@@ -76,7 +76,6 @@ from utils.settings import (
     setProxy,
 )
 from utils.sst import ScreenCaptureTool
-from utils.trans_engine import Baidu, ChatGPT, DeepL, Google
 from widget.customButton import CustomButton
 
 
@@ -99,9 +98,6 @@ warnings.filterwarnings("ignore")
 
 version = "3.0.0"
 proxies = None
-google = Google()
-deepl = DeepL()
-stream: bool = True
 BAIDU = 0
 OPENAI = 1
 SUCCESS = "成功"
@@ -119,11 +115,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def __init__(self, parent=None):
         super(MainWindow, self).__init__(parent)
         self.setupUi(self)
+        self.closing = False
         self.screenshot = ScreenCaptureTool(self)
         self.clipboard = None
         self.engine = None
-        self.zh2en: ZH2EN = None
-        self.en2zh: EN2ZH = None
         self.reserve_flag: bool = False
         self.settings_manager = SettingsManager()
         self.initSettings()
@@ -150,9 +145,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.baidukey = self.settings_manager.get_setting(
             "service_settings", "BAIDU_KEY", "xxxxxxxx"
         )
-        self.openaibase = self.settings_manager.get_setting(
-            "service_settings", "OPENAI_API_BASE", "https://api.openai.com/v1"
-        )
+        self.openaibase = self.settings_manager.get_openai_base_url()
         self.openaikey = self.settings_manager.get_setting(
             "service_settings", "OPENAI_API_KEY", "sk-xxxxxxx"
         )
@@ -171,12 +164,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.settings_manager.save_settings()
 
     def initVariables(self):
-        self.settings: dict = {}
-        self.baiduid: str = ""
-        self.baidukey: str = ""
-        self.stream_flag = True
-        self.en2zh = EN2ZH(self)
-        self.zh2en = ZH2EN(self)
+        self.en2zh = Translation(self, en2zh=True)
+        self.zh2en = Translation(self, en2zh=False)
         self.engine: int = Engine.GOOGLE
         self.clipboard = QApplication.clipboard()
         self.address: str = ""
@@ -187,7 +176,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def initActions(self):
         self.copyZHBtn.clicked.connect(self.copyZH)
-        self.actionChatGPT_Stream.triggered.connect(self.setChatGPTStream)
+        self.actionChatGPT_Stream.toggled.connect(self.setChatGPTStream)
+        self.setChatGPTStream()
         self.actionProxy.triggered.connect(self.setProxy)
         self.actionCheck_Proxy.triggered.connect(self.checkProxy)
         self.actionAbout.triggered.connect(self.aboutPopup)
@@ -203,12 +193,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.inputEN.installEventFilter(self)
         self.inputZH.installEventFilter(self)
         self.exitBtn.clicked.connect(self.close)
-        self.onTopCheckBox.stateChanged.connect(self.onTopCheckBoxChanged)
+        self.onTopCheckBox.checkStateChanged.connect(self.onTopCheckBoxChanged)
         self.engineBox.currentIndexChanged.connect(self.selectEngine)
         self.modeBox.currentIndexChanged.connect(self.updateWindow)
-        self.selectionCheckBox.stateChanged.connect(self.selectionCheckBoxChanged)
+        self.selectionCheckBox.checkStateChanged.connect(self.selectionCheckBoxChanged)
         self.screenshotBtn.clicked.connect(self.screenshotTranslate)
-        self.hideInputCheckBox.stateChanged.connect(self.updateWindow)
+        self.hideInputCheckBox.checkStateChanged.connect(self.updateWindow)
         self.customButton = CustomButton(self, self.selectTextThread.mouseListener)
         self.customButton.onClick = MethodType(clickFunc, self.customButton)
         self.customButton.clicked.connect(self.customButton.onClick)
@@ -321,6 +311,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.en2zhTranslate()
 
     def translateSelectedText(self, text):
+        if self.closing or self.screenshot.busy:
+            return
         self.inputEN.setPlainText(text)
         self.en2zhTranslate()
 
@@ -344,7 +336,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if not self.openaikey:
             self.modifyOpenAIAPI()
 
-    @pyqtSlot(str, str, int)
+    @Slot(str, str, int)
     def getIdKey(self, base_or_id: str, api_key: str, api_class: int):
         if api_class == BAIDU:
             self.getBaiduIdKey(baidu_id=base_or_id, baidu_key=api_key)
@@ -358,10 +350,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.screenshot.engine = Engine.GOOGLE
             del self.popup
             return
-        self.openaibase, self.openaikey = api_base, api_key
-        Settings.OPENAI_API_BASE, Settings.OPENAI_API_KEY = api_base, api_key
-        self.settings["OPENAI_API_BASE"] = api_base
-        self.settings["OPENAI_API_KEY"] = api_key
+        self.settings_manager.set_setting("service_settings", "OPENAI_BASE_URL", api_base)
+        self.settings_manager.set_setting("service_settings", "OPENAI_API_KEY", api_key)
+        self.openaibase = Settings.OPENAI_BASE_URL = self.settings_manager.get_openai_base_url()
+        self.openaikey = Settings.OPENAI_API_KEY = api_key
         # self.saveSettings()
         del self.popup
         self.selectTextThread.resume()
@@ -381,11 +373,11 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         del self.popup
         self.selectTextThread.resume()
 
-    @pyqtSlot()
+    @Slot()
     def modifyBaiduAPI(self):
         self.modifyAPIGeneral(BAIDU)
 
-    @pyqtSlot()
+    @Slot()
     def modifyOpenAIAPI(self):
         self.modifyAPIGeneral(OPENAI)
 
@@ -395,12 +387,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.popup.submitted.connect(self.getIdKey)
         self.popup.show()
 
-    @pyqtSlot(str, str)
+    @Slot(str, str)
     def getOutputZH(self, result: str, status: str):
         self.cursorZH.insertText(result)
         self.statusEN.setText(status)
 
-    @pyqtSlot(str, str)
+    @Slot(str, str)
     def getOutputEN(self, result: str, status: str):
         self.cursorEN.insertText(result)
         self.statusZH.setText(status)
@@ -455,14 +447,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         cursor.movePosition(QTextCursor.Start)
         block_format = QTextBlockFormat()
         block_format.setLineHeight(
-            150, QTextBlockFormat.ProportionalHeight
+            150, QTextBlockFormat.ProportionalHeight.value
         )  # Set line height
         cursor.setBlockFormat(block_format)
 
     def setChatGPTStream(self):
-        global stream
-        stream = self.actionChatGPT_Stream.isChecked()
-        self.stream_flag = stream
+        Settings.STREAM = self.actionChatGPT_Stream.isChecked()
 
     def setProxy(self):
         proxy, ok = QInputDialog.getText(
@@ -532,14 +522,14 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def setFontZH(self):
         """set font of each text edit"""
-        font, ok = QFontDialog.getFont(self)
+        ok, font = QFontDialog.getFont(parent=self)
         if ok:
             self.inputZH.setFont(font)
             self.outputZH.setFont(font)
 
     def setFontEN(self):
         """set font of each text edit"""
-        ok, font = QFontDialog.getFont(self)
+        ok, font = QFontDialog.getFont(parent=self)
         if ok:
             self.inputEN.setFont(font)
             self.outputEN.setFont(font)
@@ -552,27 +542,41 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def screenshotTranslate(self):
         """截图翻译"""
-        if RuntimeSettings.AUTO_HIDE:
-            self.auto_hide_flag = True
-            RuntimeSettings.AUTO_HIDE = False
-        self.showMinimized()
-        time.sleep(0.5)
-        print("screenshotTranslate")
-        self.screenshot.show()
-        # self.show()
+        if self.screenshot.busy or self.closing:
+            return
+        self.auto_hide_flag = RuntimeSettings.AUTO_HIDE
+        self.mouse_listen_flag = RuntimeSettings.USE_MOUSE_LISTEN
+        RuntimeSettings.AUTO_HIDE = False
+        RuntimeSettings.USE_MOUSE_LISTEN = False
+        self.customButton.hide()
+        self.statusEN.setText("正在截图，Esc 或右键取消…")
+        self.screenshot.start()
 
-    @pyqtSlot()
+    @Slot()
     def sst_finished_slot(self):
         self.inputEN.setPlainText(self.screenshot.text_todo)
         self.outputZH.setPlainText(self.screenshot.text_trans)
         self.statusEN.setText("截图翻译完成")
         RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
+        RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
 
-    @pyqtSlot()
+    @Slot()
     def sst_begin_slot(self):
         self.statusEN.setText("正在截图翻译...")
         if self.isMinimized() or self.isHidden():
             self.showNormal()
+
+    @Slot(str)
+    def sst_failed_slot(self, status):
+        self.statusEN.setText(status)
+        RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
+        RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
+
+    @Slot()
+    def sst_canceled_slot(self):
+        self.statusEN.setText("已取消截图")
+        RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
+        RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
 
     def eventFilter(self, obj, event):
         """重写事件过滤器，用来实现 shift+enter 换行，enter 翻译
@@ -624,28 +628,27 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 self.showMinimized()
 
     def hideEvent(self, event: QHideEvent) -> None:
-        if RuntimeSettings.CANCEL_MOUSE_BACKSTAGE:
+        if RuntimeSettings.CANCEL_MOUSE_BACKSTAGE and not self.screenshot.busy and not self.closing:
             self.selectTextThread.pause()
         super().hideEvent(event)
 
     def showEvent(self, event: QShowEvent) -> None:
-        if RuntimeSettings.CANCEL_MOUSE_BACKSTAGE:
+        if RuntimeSettings.CANCEL_MOUSE_BACKSTAGE and not self.screenshot.busy and not self.closing:
             self.selectTextThread.resume()
         super().showEvent(event)
 
     def closeEvent(self, event) -> None:
+        self.closing = True
+        self.zh2en.cancel()
+        self.en2zh.cancel()
+        self.screenshot.shutdown()
         self.statusEN.setText("正在关闭...")
         self.statusZH.setText("正在关闭...")
-        # 强制更新 UI
-        QApplication.processEvents()
-
         self.settings_manager.save_settings()
         print("closeEvent")
         self.endSelectTextThread()
-        self.zh2en.thread.quit()
-        self.en2zh.thread.quit()
-        self.screenshot.close()
         super().closeEvent(event)
+        QApplication.instance().quit()
 
     def initMenu(self):
         menubar = self.menuBar()
@@ -669,7 +672,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.settings_window.settings_applied.connect(self.onSettingsChanged)
         self.settings_window.show()
 
-    @pyqtSlot()
+    @Slot()
     def onSettingsChanged(self):
         """Handle settings changes."""
         self.updateWindowSettings()
@@ -745,120 +748,79 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         )
         self.auto_hide_flag = RuntimeSettings.AUTO_HIDE
         self.selectionCheckBox.setChecked(RuntimeSettings.USE_SELECT_TEXT)
+        self.mouse_listen_flag = RuntimeSettings.USE_MOUSE_LISTEN
         self.actionCancel_Mouse_Backstage.setChecked(
             RuntimeSettings.CANCEL_MOUSE_BACKSTAGE
         )
 
     def updateServiceSettings(self):
+        self.screenshot.ocr_backend = self.settings_manager.get_setting(
+            "ocr_settings", "backend", "tesseract"
+        )
         Settings.OPENAI_MODEL = self.settings_manager.get_setting(
             "service_settings", "OPENAI_MODEL"
         )
         Settings.OPENAI_API_KEY = self.settings_manager.get_setting(
             "service_settings", "OPENAI_API_KEY"
         )
-        Settings.OPENAI_API_BASE = self.settings_manager.get_setting(
-            "service_settings", "OPENAI_API_BASE"
-        )
+        Settings.OPENAI_BASE_URL = self.settings_manager.get_openai_base_url()
+        self.openaibase = Settings.OPENAI_BASE_URL
         Settings.BAIDU_APP_ID = self.settings_manager.get_setting(
             "service_settings", "BAIDU_APP_ID"
         )
-        Settings.BAIDU_KEY = self.settings_manager.get_setting(
+        Settings.BAIDU_API_KEY = self.settings_manager.get_setting(
             "service_settings", "BAIDU_KEY"
         )
         Settings.PROXY = self.settings_manager.get_setting("service_settings", "proxy")
 
     def moveToMousePosition(self):
         """Move the window to the current mouse position and show it."""
+        if self.closing or self.screenshot.busy:
+            return
         pos = QCursor.pos()
         self.move(pos.x(), pos.y())
         self.showNormal()  # Restore the window if it is minimized
 
 
-window: MainWindow = None
+class Translation(QObject):
+    def __init__(self, parent, en2zh):
+        super().__init__(parent)
+        self.en2zh = en2zh
+        self.output = parent.getOutputZH if en2zh else parent.getOutputEN
+        self.translator = None
+        self.request = None
 
-
-class ZH2ENThread(QObject):
-    # Define a new pyqtSignal called 'task' that takes no parameters.
-    task = pyqtSignal(int, str)
-    translate_finished = pyqtSignal(str, str)
-
-    @pyqtSlot(int, str)
-    def do_work(self, engine: int, text: str):
-        global window, stream
-        temp_engine = ENGINE_TUPLE[engine](*ARGS_TUPLE[engine](0))
-        setProxy(temp_engine)
-        result, status = temp_engine.zh2en(text)
-        if not isinstance(result, Iterable):
-            self.translate_finished.emit("", status)
+    def translate(self, engine, text):
+        if self.parent().closing:
             return
-        if isinstance(result, str):
-            self.translate_finished.emit(result, status)
-            return
-        if engine == Engine.OPENAI and stream:
-            for content in result:
-                self.translate_finished.emit(content, status)
+        self.cancel()
+        self.translator = ENGINE_TUPLE[engine](*ARGS_TUPLE[engine](0))
+        setProxy(self.translator)
+        request = (self.translator.en2zh(text) if self.en2zh else self.translator.zh2en(text))
+        self.request = request
+        request.text.connect(lambda text: self.output(text, "正在翻译...")
+                             if self.request is request else None)
+        request.finished.connect(lambda result, status: self._finished(request, status))
 
+    def _finished(self, request, status):
+        if self.request is request:
+            self.output("", status)
+            self.request = None
+            self.translator.deleteLater()
+            self.translator = None
 
-class ZH2EN(QObject):
-    def __init__(self, parent):
-        # Create a QThread object.
-        self.thread = QThread()
-        self.worker = ZH2ENThread()
-        self.worker.moveToThread(self.thread)
-
-        self.worker.task.connect(self.worker.do_work)
-        self.worker.translate_finished.connect(parent.getOutputEN)
-
-        # Start the thread.
-        self.thread.start()
-
-    def translate(self, engine: int, text: str):
-        self.worker.task.emit(engine, text)
-
-
-class EN2ZHThread(QObject):
-    # Define a new pyqtSignal called 'task' that takes no parameters.
-    task = pyqtSignal(int, str)
-    translate_finished = pyqtSignal(str, str)
-
-    @pyqtSlot(int, str)
-    def do_work(self, engine: int, text: str):
-        global window, stream
-        temp_engine = ENGINE_TUPLE[engine](*ARGS_TUPLE[engine](0))
-        print(Settings.OPENAI_MODEL)
-        setProxy(temp_engine)
-        result, status = temp_engine.en2zh(text)
-        if not isinstance(result, Iterable):
-            self.translate_finished.emit("", status)
-            return
-        if isinstance(result, str):
-            self.translate_finished.emit(result, status)
-            return
-        if engine == Engine.OPENAI and stream:
-            for content in result:
-                self.translate_finished.emit(content, status)
-
-
-class EN2ZH(QObject):
-    def __init__(self, parent):
-        # Create a QThread object.
-        self.thread = QThread()
-        self.worker = EN2ZHThread()
-        self.worker.moveToThread(self.thread)
-
-        self.worker.task.connect(self.worker.do_work)
-        self.worker.translate_finished.connect(parent.getOutputZH)
-
-        # Start the thread.
-        self.thread.start()
-
-    def translate(self, engine: int, text: str):
-        self.worker.task.emit(engine, text)
+    def cancel(self):
+        request, self.request = self.request, None
+        if request is not None:
+            request.cancel()
+        if self.translator is not None:
+            self.translator.deleteLater()
+            self.translator = None
 
 
 class SelectTextThread(QThread):
-    select_finished = pyqtSignal(str)
-    triggerHotkey = pyqtSignal()
+    select_finished = Signal(str)
+    triggerHotkey = Signal()
 
     def __init__(self, parent=None):
         super(SelectTextThread, self).__init__(parent)
@@ -875,6 +837,8 @@ class SelectTextThread(QThread):
 
     def moveToMousePosition(self):
         # self.parent.customButton.moveToMousePosition()
+        if self.parent.closing or self.parent.screenshot.busy:
+            return
         with GlobalConditionVariables.CV_BUTTON_KEY_LISTEN:
             GlobalConditionVariables.CV_BUTTON_KEY_LISTEN.notify_all()
         if RuntimeSettings.USE_MOUSE_LISTEN and RuntimeSettings.USE_SELECT_TEXT:
@@ -883,6 +847,8 @@ class SelectTextThread(QThread):
                 self.parent.moveToMousePosition()
 
     def moveToMousePositionByMouse(self):
+        if self.parent.closing or self.parent.screenshot.busy:
+            return
         self.parent.customButton.moveToMousePosition()
 
     def run(self):
@@ -897,11 +863,13 @@ class SelectTextThread(QThread):
     def quit(self):
         print("selectTextThread quit")
         self.mouseListener.quit()
+        self.mouseListener.wait()
         super().quit()
 
 
 def main():
     app = QApplication([])
+    QNetworkProxyFactory.setUseSystemConfiguration(True)
     window = MainWindow()
     window.show()
 

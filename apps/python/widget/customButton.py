@@ -1,6 +1,6 @@
-from PyQt5.QtCore import QPoint, QSize, Qt
-from PyQt5.QtGui import QCursor, QIcon
-from PyQt5.QtWidgets import QPushButton
+from PySide6.QtCore import QPoint, QSize, Qt
+from PySide6.QtGui import QCursor, QIcon
+from PySide6.QtWidgets import QPushButton
 
 import icon_rc
 from utils.settings import (
