@@ -1,577 +1,439 @@
+"""现代化统一设置窗口：左侧极简导航栏 + 右侧对齐表单 + 原生平滑字体排版。"""
+
+from __future__ import annotations
+
+import copy
 import sys
 
-from PySide6.QtCore import Qt, Signal, QSize
-from PySide6.QtGui import QAction, QFont, QIcon
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QGraphicsDropShadowEffect,
+    QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QScrollArea,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
-    QPushButton,
 )
 
 from menu.settings_manager import SettingsManager
 from utils.settings import WindowSettings
 from utils.sst.OCR.backends import BACKENDS
+from utils.ui_theme import apply_app_theme, apply_windows_titlebar_style, resolve_ui_font_family
+
+
+def _build_settings_stylesheet() -> str:
+    return """
+QFrame#settingsSidebar {
+    background-color: #fafafa;
+    border-right: 1px solid #eceef2;
+}
+QLabel#sidebarTitle {
+    color: #71717a;
+    font-size: 12px;
+    padding: 4px 12px 6px 12px;
+}
+QListWidget#settingsNav {
+    background: transparent;
+    border: none;
+    outline: none;
+    font-size: 13px;
+}
+QListWidget#settingsNav::item {
+    padding: 0px 12px;
+    border-radius: 7px;
+    color: #3f3f46;
+}
+QListWidget#settingsNav::item:hover {
+    background-color: #f0f0f3;
+    color: #18181b;
+}
+QListWidget#settingsNav::item:selected {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+}
+QListWidget#settingsNav::item:selected:active,
+QListWidget#settingsNav::item:focus {
+    outline: none;
+}
+QScrollArea#settingsScroll {
+    background-color: #ffffff;
+    border: none;
+}
+QWidget#settingsPage {
+    background-color: #ffffff;
+}
+QLabel#pageTitle {
+    font-size: 18px;
+    font-weight: 700;
+    color: #18181b;
+}
+QLabel#pageSubtitle {
+    font-size: 12px;
+    color: #71717a;
+    margin-bottom: 4px;
+}
+QLabel#fieldHint {
+    font-size: 12px;
+    color: #52525b;
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+QFrame#sectionDivider {
+    background-color: #eceef2;
+    border: none;
+}
+QFrame#settingsFooter {
+    background-color: #fafafa;
+    border-top: 1px solid #eceef2;
+}
+"""
+
+
+def _wrap_scroll_page(title: str, subtitle: str, form: QFormLayout, extra_widgets: list[QWidget] | None = None) -> QScrollArea:
+    page = QWidget()
+    page.setObjectName("settingsPage")
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(28, 18, 28, 18)
+    outer.setSpacing(10)
+
+    title_lbl = QLabel(title)
+    title_lbl.setObjectName("pageTitle")
+    sub_lbl = QLabel(subtitle)
+    sub_lbl.setObjectName("pageSubtitle")
+    sub_lbl.setWordWrap(True)
+    divider = QFrame()
+    divider.setObjectName("sectionDivider")
+    divider.setFixedHeight(1)
+
+    outer.addWidget(title_lbl)
+    outer.addWidget(sub_lbl)
+    outer.addWidget(divider)
+
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
+    form.setHorizontalSpacing(18)
+    form.setVerticalSpacing(9)
+    outer.addLayout(form)
+
+    for w in extra_widgets or []:
+        outer.addWidget(w)
+
+    outer.addStretch()
+
+    scroll = QScrollArea()
+    scroll.setObjectName("settingsScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidget(page)
+    return scroll
+
+
+def _form_label(text: str) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setMinimumWidth(128)
+    lbl.setStyleSheet("font-size: 13px; color: #27272a;")
+    return lbl
 
 
 class SettingsPanel(QWidget):
-    settings_changed = Signal()  # Signal to notify when settings are changed
-
     def __init__(self, settings_manager):
         super().__init__()
         self.settings_manager = settings_manager
+        self._font_family = resolve_ui_font_family()
+        self.setStyleSheet(_build_settings_stylesheet())
         self.init_ui()
 
     def init_ui(self):
-        self.layout = QHBoxLayout()
-        self.layout.setContentsMargins(10, 10, 10, 10)
-        self.layout.setSpacing(15)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # 左侧列表
-        self.list_widget = QListWidget()
-        self.list_widget.setStyleSheet(
-            """
-            QListWidget {
-                background-color: #f0f0f0;
-                border-radius: 5px;
-                padding: 10px;
-                color: #333333;
-                font-size: 18px;
-            }
-            QListWidget::item {
-                padding: 10px;
-                border-radius: 3px;
-            }
-            QListWidget::item:selected {
-                background-color: #d0d0d0;
-            }
-        """
-        )
-        self.list_widget.addItem("快捷键设置")
-        self.list_widget.addItem("通用设置")
-        self.list_widget.addItem("服务设置")
-        self.list_widget.addItem("窗口设置")
-        self.list_widget.addItem("运行设置")
-        self.list_widget.addItem("OCR 设置")
-        self.list_widget.setFont(QFont("SimSun", 18))
+        sidebar = QFrame(self)
+        sidebar.setObjectName("settingsSidebar")
+        sidebar.setFixedWidth(176)
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(12, 18, 12, 14)
+        side_layout.setSpacing(4)
+
+        side_title = QLabel("偏好设置", sidebar)
+        side_title.setObjectName("sidebarTitle")
+        side_layout.addWidget(side_title)
+
+        self.list_widget = QListWidget(sidebar)
+        self.list_widget.setObjectName("settingsNav")
+        self.list_widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list_widget.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.list_widget.setSpacing(2)
+        for label in ("服务与引擎", "快捷键", "运行与划词", "窗口与外观", "通用", "OCR（预留）"):
+            item = QListWidgetItem(label)
+            item.setSizeHint(QSize(0, 36))
+            self.list_widget.addItem(item)
         self.list_widget.currentRowChanged.connect(self.display_settings)
+        side_layout.addWidget(self.list_widget, 1)
 
-        # 右侧面板
-        self.stacked_widget = QStackedWidget()
-        self.stacked_widget.setStyleSheet(
-            """
-            QWidget {
-                background-color: #ffffff;
-                border-radius: 5px;
-                padding: 15px;
-            }
-            QLabel {
-                color: #333333;
-                font-size: 18px;
-            }
-            QLineEdit, QComboBox, QSpinBox {
-                background-color: #f0f0f0;
-                border: 1px solid #cccccc;
-                border-radius: 3px;
-                padding: 10px;
-                color: #333333;
-                font-size: 18px;
-            }
-            QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
-                border: 1px solid #aaaaaa;
-            }
-        """
-        )
-        self.create_shortcut_settings()
-        self.create_general_settings()
+        self.stacked_widget = QStackedWidget(self)
         self.create_service_settings()
-        self.create_window_settings()
+        self.create_shortcut_settings()
         self.create_runtime_settings()
+        self.create_window_settings()
+        self.create_general_settings()
         self.create_ocr_settings()
 
-        self.layout.addWidget(self.list_widget, 1)
-        self.layout.addWidget(self.stacked_widget, 3)
-        self.setLayout(self.layout)
-
-    def create_shortcut_settings(self):
-        widget = QWidget()
-        layout = QVBoxLayout()
-
-        save_layout = QHBoxLayout()
-        save_label = QLabel("保存快捷键:", font=QFont("SimSun", 14))
-        self.save_shortcut = QLineEdit()
-        save_value = self.settings_manager.get_setting("shortcut_settings", "save")
-        self.save_shortcut.setText(save_value)
-        self.save_shortcut.editingFinished.connect(
-            lambda: self.update_setting(
-                "shortcut_settings", "save", self.save_shortcut.text()
-            )
-        )
-        save_layout.addWidget(save_label)
-        save_layout.addWidget(self.save_shortcut)
-
-        open_layout = QHBoxLayout()
-        open_label = QLabel("打开快捷键:", font=QFont("SimSun", 14))
-        self.open_shortcut = QLineEdit()
-        open_value = self.settings_manager.get_setting("shortcut_settings", "open")
-        self.open_shortcut.setText(open_value)
-        self.open_shortcut.editingFinished.connect(
-            lambda: self.update_setting(
-                "shortcut_settings", "open", self.open_shortcut.text()
-            )
-        )
-        open_layout.addWidget(open_label)
-        open_layout.addWidget(self.open_shortcut)
-
-        hotkey_layout = QHBoxLayout()
-        hotkey_label = QLabel("划词热键:", font=QFont("SimSun", 18))
-        self.hotkey_shortcut = QLineEdit()
-        hotkey_value = self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q")
-        self.hotkey_shortcut.setText(hotkey_value or "Alt+Q")
-        self.hotkey_shortcut.editingFinished.connect(
-            lambda: self.update_setting(
-                "shortcut_settings", "hotkey", self.hotkey_shortcut.text()
-            )
-        )
-        hotkey_layout.addWidget(hotkey_label)
-        hotkey_layout.addWidget(self.hotkey_shortcut)
-
-        dict_hotkey_layout = QHBoxLayout()
-        dict_hotkey_label = QLabel("查词面板热键:", font=QFont("SimSun", 18))
-        self.dict_hotkey_shortcut = QLineEdit()
-        dict_hotkey_value = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D")
-        self.dict_hotkey_shortcut.setText(dict_hotkey_value or "Alt+D")
-        self.dict_hotkey_shortcut.editingFinished.connect(
-            lambda: self.update_setting(
-                "shortcut_settings", "dict_hotkey", self.dict_hotkey_shortcut.text()
-            )
-        )
-        dict_hotkey_layout.addWidget(dict_hotkey_label)
-        dict_hotkey_layout.addWidget(self.dict_hotkey_shortcut)
-
-        layout.addLayout(save_layout)
-        layout.addLayout(open_layout)
-        layout.addLayout(hotkey_layout)
-        layout.addLayout(dict_hotkey_layout)
-        layout.addStretch()
-        widget.setLayout(layout)
-        widget.setFont(QFont("SimSun", 18))
-        self.stacked_widget.addWidget(widget)
-
-    def create_general_settings(self):
-        widget = QWidget()
-        layout = QVBoxLayout()
-
-        language_layout = QHBoxLayout()
-        language_label = QLabel("语言:", font=QFont("SimSun", 18))
-        self.language_combo = QComboBox()
-        self.language_combo.addItems(["English", "中文", "Español"])
-        language_value = self.settings_manager.get_setting(
-            "general_settings", "language"
-        )
-        index = self.language_combo.findText(language_value)
-        if index >= 0:
-            self.language_combo.setCurrentIndex(index)
-        self.language_combo.currentTextChanged.connect(
-            lambda: self.update_setting(
-                "general_settings", "language", self.language_combo.currentText()
-            )
-        )
-        language_layout.addWidget(language_label)
-        language_layout.addWidget(self.language_combo)
-
-        theme_layout = QHBoxLayout()
-        theme_label = QLabel("主题:", font=QFont("SimSun", 18))
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItems(["Light", "Dark"])
-        theme_value = self.settings_manager.get_setting("general_settings", "theme")
-        index = self.theme_combo.findText(theme_value)
-        if index >= 0:
-            self.theme_combo.setCurrentIndex(index)
-        self.theme_combo.currentTextChanged.connect(
-            lambda: self.update_setting(
-                "general_settings", "theme", self.theme_combo.currentText()
-            )
-        )
-        theme_layout.addWidget(theme_label)
-        theme_layout.addWidget(self.theme_combo)
-
-        font_layout = QHBoxLayout()
-        font_label = QLabel("字体大小:", font=QFont("SimSun", 18))
-        self.font_spin = QSpinBox()
-        self.font_spin.setRange(8, 48)
-        font_value = self.settings_manager.get_setting("general_settings", "font_size")
-        if font_value is None:
-            font_value = 12  # default value
-        self.font_spin.setValue(font_value)
-        self.font_spin.valueChanged.connect(
-            lambda val: self.update_setting("general_settings", "font_size", val)
-        )
-        font_layout.addWidget(font_label)
-        font_layout.addWidget(self.font_spin)
-
-        layout.addLayout(language_layout)
-        layout.addLayout(theme_layout)
-        layout.addLayout(font_layout)
-        layout.addStretch()
-        widget.setLayout(layout)
-        widget.setFont(QFont("SimSun", 18))
-        self.stacked_widget.addWidget(widget)
+        root.addWidget(sidebar)
+        root.addWidget(self.stacked_widget, 1)
+        self.list_widget.setCurrentRow(0)
 
     def create_service_settings(self):
-        widget = QWidget()
-        layout = QVBoxLayout()
+        form = QFormLayout()
 
-        proxy_layout = QHBoxLayout()
-        proxy_label = QLabel("代理:", font=QFont("SimSun", 18))
-        self.proxy_edit = QLineEdit()
-        proxy_value = self.settings_manager.get_setting("service_settings", "proxy")
-        self.proxy_edit.setText(proxy_value)
-        self.proxy_edit.editingFinished.connect(
-            lambda: self.update_setting(
-                "service_settings", "proxy", self.proxy_edit.text()
-            )
-        )
-        proxy_layout.addWidget(proxy_label)
-        proxy_layout.addWidget(self.proxy_edit)
-
-        engine_layout = QHBoxLayout()
-        engine_label = QLabel("翻译引擎:", font=QFont("SimSun", 18))
         self.engine_combo = QComboBox()
-        self.engine_combo.addItems(["Google", "Bing", "DeepL", "ChatGPT"])
-        engine_value = self.settings_manager.get_setting(
-            "service_settings", "translation_engine"
-        )
-        index = self.engine_combo.findText(engine_value)
+        self.engine_combo.addItems(["Google", "DeepL", "Baidu", "ChatGPT"])
+        engine_value = self.settings_manager.get_setting("service_settings", "translation_engine", "Google")
+        index = self.engine_combo.findText(engine_value or "Google")
         if index >= 0:
             self.engine_combo.setCurrentIndex(index)
         self.engine_combo.currentTextChanged.connect(
-            lambda: self.update_setting(
-                "service_settings",
-                "translation_engine",
-                self.engine_combo.currentText(),
-            )
+            lambda text: self.update_setting("service_settings", "translation_engine", text)
         )
-        engine_layout.addWidget(engine_label)
-        engine_layout.addWidget(self.engine_combo)
+        form.addRow(_form_label("默认翻译引擎"), self.engine_combo)
 
-        openai_base_layout = QHBoxLayout()
-        openai_base_label = QLabel("OPENAI_BASE_URL:", font=QFont("SimSun", 18))
+        self.proxy_edit = QLineEdit()
+        self.proxy_edit.setPlaceholderText("例如 127.0.0.1:7890（留空则走系统代理）")
+        self.proxy_edit.setText(self.settings_manager.get_setting("service_settings", "proxy", "") or "")
+        self.proxy_edit.editingFinished.connect(
+            lambda: self.update_setting("service_settings", "proxy", self.proxy_edit.text().strip())
+        )
+        form.addRow(_form_label("HTTP 代理"), self.proxy_edit)
+
         self.openai_base_edit = QLineEdit()
-        openai_base_value = self.settings_manager.get_openai_base_url()
-        self.openai_base_edit.setText(openai_base_value)
+        self.openai_base_edit.setText(self.settings_manager.get_openai_base_url())
         self.openai_base_edit.setPlaceholderText("https://api.openai.com/v1")
         self.openai_base_edit.editingFinished.connect(
-            lambda: self.update_setting(
-                "service_settings", "OPENAI_BASE_URL", self.openai_base_edit.text()
-            )
+            lambda: self.update_setting("service_settings", "OPENAI_BASE_URL", self.openai_base_edit.text().strip())
         )
-        openai_base_layout.addWidget(openai_base_label)
-        openai_base_layout.addWidget(self.openai_base_edit)
+        form.addRow(_form_label("OpenAI Base URL"), self.openai_base_edit)
 
-        openai_key_layout = QHBoxLayout()
-        openai_key_label = QLabel("OpenAI API Key:", font=QFont("SimSun", 18))
         self.openai_key_edit = QLineEdit()
-        openai_key_value = self.settings_manager.get_setting(
-            "service_settings", "OPENAI_API_KEY"
-        )
-        self.openai_key_edit.setText(openai_key_value)
+        self.openai_key_edit.setPlaceholderText("sk-...")
+        self.openai_key_edit.setText(self.settings_manager.get_setting("service_settings", "OPENAI_API_KEY", "") or "")
         self.openai_key_edit.editingFinished.connect(
-            lambda: self.update_setting(
-                "service_settings", "OPENAI_API_KEY", self.openai_key_edit.text()
-            )
+            lambda: self.update_setting("service_settings", "OPENAI_API_KEY", self.openai_key_edit.text().strip())
         )
-        openai_key_layout.addWidget(openai_key_label)
-        openai_key_layout.addWidget(self.openai_key_edit)
+        form.addRow(_form_label("OpenAI API Key"), self.openai_key_edit)
 
-        openai_model_layout = QHBoxLayout()
-        openai_model_label = QLabel("OpenAI Model:", font=QFont("SimSun", 18))
         self.openai_model_edit = QLineEdit()
-        openai_model_value = self.settings_manager.get_setting(
-            "service_settings", "OPENAI_MODEL"
-        )
-        self.openai_model_edit.setText(openai_model_value)
+        self.openai_model_edit.setPlaceholderText("gpt-4o-mini")
+        self.openai_model_edit.setText(self.settings_manager.get_setting("service_settings", "OPENAI_MODEL", "gpt-4o-mini") or "")
         self.openai_model_edit.editingFinished.connect(
-            lambda: self.update_setting(
-                "service_settings", "OPENAI_MODEL", self.openai_model_edit.text()
-            )
+            lambda: self.update_setting("service_settings", "OPENAI_MODEL", self.openai_model_edit.text().strip())
         )
-        openai_model_layout.addWidget(openai_model_label)
-        openai_model_layout.addWidget(self.openai_model_edit)
+        form.addRow(_form_label("OpenAI Model"), self.openai_model_edit)
 
-        baidu_app_id_layout = QHBoxLayout()
-        baidu_app_id_label = QLabel("Baidu App ID:", font=QFont("SimSun", 18))
         self.baidu_app_id_edit = QLineEdit()
-        baidu_app_id_value = self.settings_manager.get_setting(
-            "service_settings", "BAIDU_APP_ID"
-        )
-        self.baidu_app_id_edit.setText(baidu_app_id_value)
+        self.baidu_app_id_edit.setText(self.settings_manager.get_setting("service_settings", "BAIDU_APP_ID", "") or "")
         self.baidu_app_id_edit.editingFinished.connect(
-            lambda: self.update_setting(
-                "service_settings", "BAIDU_APP_ID", self.baidu_app_id_edit.text()
-            )
+            lambda: self.update_setting("service_settings", "BAIDU_APP_ID", self.baidu_app_id_edit.text().strip())
         )
-        baidu_app_id_layout.addWidget(baidu_app_id_label)
-        baidu_app_id_layout.addWidget(self.baidu_app_id_edit)
+        form.addRow(_form_label("百度 App ID"), self.baidu_app_id_edit)
 
-        baidu_key_layout = QHBoxLayout()
-        baidu_key_label = QLabel("Baidu Key:", font=QFont("SimSun", 18))
         self.baidu_key_edit = QLineEdit()
-        baidu_key_value = self.settings_manager.get_setting(
-            "service_settings", "BAIDU_KEY"
-        )
-        self.baidu_key_edit.setText(baidu_key_value)
+        self.baidu_key_edit.setText(self.settings_manager.get_setting("service_settings", "BAIDU_KEY", "") or "")
         self.baidu_key_edit.editingFinished.connect(
-            lambda: self.update_setting(
-                "service_settings", "BAIDU_KEY", self.baidu_key_edit.text()
-            )
+            lambda: self.update_setting("service_settings", "BAIDU_KEY", self.baidu_key_edit.text().strip())
         )
-        baidu_key_layout.addWidget(baidu_key_label)
-        baidu_key_layout.addWidget(self.baidu_key_edit)
+        form.addRow(_form_label("百度密钥"), self.baidu_key_edit)
 
-        layout.addLayout(proxy_layout)
-        layout.addLayout(engine_layout)
-        layout.addLayout(openai_base_layout)
-        layout.addLayout(openai_key_layout)
-        layout.addLayout(openai_model_layout)
-        layout.addLayout(baidu_app_id_layout)
-        layout.addLayout(baidu_key_layout)
-        layout.addStretch()
-        widget.setLayout(layout)
-        self.stacked_widget.addWidget(widget)
+        hint = QLabel("OpenAI Base URL 请填写完整 API 前缀（应用只追加 /chat/completions，不自动补 /v1）；查词面板的 AI 深化与兜底也共用此配置。")
+        hint.setObjectName("fieldHint")
+        hint.setWordWrap(True)
 
-    def create_window_settings(self):
-        widget = QWidget()
-        layout = QVBoxLayout()
-        layout.addStretch()
-        widget.setLayout(layout)
+        self.stacked_widget.addWidget(
+            _wrap_scroll_page("服务与引擎", "配置翻译服务、网络代理及 OpenAI 兼容模型参数。", form, [hint])
+        )
 
-        width_layout = QHBoxLayout()
-        width_label = QLabel("窗口宽度:", font=QFont("SimSun", 18))
-        self.width_spin = QSpinBox()
-        self.width_spin.setRange(300, 1920)
-        width_value = self.settings_manager.get_setting("window_settings", "width", WindowSettings.WIDTH)
-        self.width_spin.setValue(width_value)
-        self.width_spin.valueChanged.connect(
-            lambda val: self.update_setting("window_settings", "width", val)
-        )
-        width_layout.addWidget(width_label)
-        width_layout.addWidget(self.width_spin)
+    def create_shortcut_settings(self):
+        form = QFormLayout()
 
-        height_layout = QHBoxLayout()
-        height_label = QLabel("窗口高度:", font=QFont("SimSun", 18))
-        self.height_spin = QSpinBox()
-        self.height_spin.setRange(300, 1080)
-        height_value = self.settings_manager.get_setting("window_settings", "height", WindowSettings.HEIGHT)
-        self.height_spin.setValue(height_value)
-        self.height_spin.valueChanged.connect(
-            lambda val: self.update_setting("window_settings", "height", val)
+        self.dict_hotkey_shortcut = QLineEdit()
+        self.dict_hotkey_shortcut.setText(self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D") or "Alt+D")
+        self.dict_hotkey_shortcut.setPlaceholderText("Alt+D")
+        self.dict_hotkey_shortcut.editingFinished.connect(
+            lambda: self.update_setting("shortcut_settings", "dict_hotkey", self.dict_hotkey_shortcut.text().strip())
         )
-        height_layout.addWidget(height_label)
-        height_layout.addWidget(self.height_spin)
+        form.addRow(_form_label("查词面板热键"), self.dict_hotkey_shortcut)
 
-        always_on_top_layout = QHBoxLayout()
-        always_on_top_label = QLabel("始终置顶:", font=QFont("SimSun", 18))
-        self.always_on_top_check = QCheckBox()
-        always_on_top_value = self.settings_manager.get_setting(
-            "window_settings", "always_on_top", WindowSettings.ALWAYS_ON_TOP
+        self.hotkey_shortcut = QLineEdit()
+        self.hotkey_shortcut.setText(self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q") or "Alt+Q")
+        self.hotkey_shortcut.setPlaceholderText("Alt+Q")
+        self.hotkey_shortcut.editingFinished.connect(
+            lambda: self.update_setting("shortcut_settings", "hotkey", self.hotkey_shortcut.text().strip())
         )
-        self.always_on_top_check.setChecked(always_on_top_value)
-        self.always_on_top_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "window_settings", "always_on_top", self.always_on_top_check.isChecked()
-            )
-        )
-        always_on_top_layout.addWidget(always_on_top_label)
-        always_on_top_layout.addWidget(self.always_on_top_check)
+        form.addRow(_form_label("划词翻译热键"), self.hotkey_shortcut)
 
-        hide_input_layout = QHBoxLayout()
-        hide_input_label = QLabel("隐藏输入框:", font=QFont("SimSun", 18))
-        self.hide_input_check = QCheckBox()
-        hide_input_value = self.settings_manager.get_setting(
-            "window_settings", "hide_input", WindowSettings.HIDE_INPUT
+        self.save_shortcut = QLineEdit()
+        self.save_shortcut.setText(self.settings_manager.get_setting("shortcut_settings", "save", "Ctrl+S") or "Ctrl+S")
+        self.save_shortcut.editingFinished.connect(
+            lambda: self.update_setting("shortcut_settings", "save", self.save_shortcut.text().strip())
         )
-        self.hide_input_check.setChecked(hide_input_value)
-        self.hide_input_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "window_settings", "hide_input", self.hide_input_check.isChecked()
-            )
-        )
-        hide_input_layout.addWidget(hide_input_label)
-        hide_input_layout.addWidget(self.hide_input_check)
+        form.addRow(_form_label("保存快捷键"), self.save_shortcut)
 
-        hide_output_layout = QHBoxLayout()
-        hide_output_label = QLabel("隐藏输出框:", font=QFont("SimSun", 18))
-        self.hide_output_check = QCheckBox()
-        hide_output_value = self.settings_manager.get_setting(
-            "window_settings", "hide_output", WindowSettings.HIDE_OUTPUT
+        self.open_shortcut = QLineEdit()
+        self.open_shortcut.setText(self.settings_manager.get_setting("shortcut_settings", "open", "Ctrl+O") or "Ctrl+O")
+        self.open_shortcut.editingFinished.connect(
+            lambda: self.update_setting("shortcut_settings", "open", self.open_shortcut.text().strip())
         )
-        self.hide_output_check.setChecked(hide_output_value)
-        hide_output_layout.addWidget(hide_output_label)
-        hide_output_layout.addWidget(self.hide_output_check)
+        form.addRow(_form_label("打开快捷键"), self.open_shortcut)
 
-        simple_mode_layout = QHBoxLayout()
-        simple_mode_label = QLabel("极简模式:", font=QFont("SimSun", 18))
-        self.simple_mode_check = QCheckBox()
-        simple_mode_value = self.settings_manager.get_setting(
-            "window_settings", "simple_mode", WindowSettings.SIMPLE_MODE
-        )
-        self.simple_mode_check.setChecked(simple_mode_value)
-        self.simple_mode_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "window_settings", "simple_mode", self.simple_mode_check.isChecked()
-            )
-        )
-        simple_mode_layout.addWidget(simple_mode_label)
-        simple_mode_layout.addWidget(self.simple_mode_check)
+        hint = QLabel("全局热键支持 Alt+D、Ctrl+Shift+D 等组合键，点击“保存并应用”后立即生效。")
+        hint.setObjectName("fieldHint")
+        hint.setWordWrap(True)
 
-        layout.addLayout(width_layout)
-        layout.addLayout(height_layout)
-        layout.addLayout(always_on_top_layout)
-        layout.addLayout(hide_input_layout)
-        layout.addLayout(hide_output_layout)
-        layout.addLayout(simple_mode_layout)
-        layout.addStretch()
-        widget.setLayout(layout)
-        widget.setFont(QFont("SimSun", 18))
-        self.stacked_widget.addWidget(widget)
+        self.stacked_widget.addWidget(
+            _wrap_scroll_page("快捷键", "自定义全局呼出查词浮窗与划词翻译热键。", form, [hint])
+        )
 
     def create_runtime_settings(self):
-        widget = QWidget()
-        layout = QVBoxLayout()
-        layout.addStretch()
-        widget.setLayout(layout)
+        form = QFormLayout()
 
-        auto_hide_layout = QHBoxLayout()
-        auto_hide_label = QLabel("自动隐藏:", font=QFont("SimSun", 18))
-        self.auto_hide_check = QCheckBox()
-        auto_hide_value = self.settings_manager.get_setting(
-            "runtime_settings", "auto_hide"
-        )
-        self.auto_hide_check.setChecked(auto_hide_value)
-        self.auto_hide_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "runtime_settings", "auto_hide", self.auto_hide_check.isChecked()
-            )
-        )
-        auto_hide_layout.addWidget(auto_hide_label)
-        auto_hide_layout.addWidget(self.auto_hide_check)
+        def _make_check(key: str, text: str, default: bool = False) -> QCheckBox:
+            cb = QCheckBox(text)
+            cb.setChecked(bool(self.settings_manager.get_setting("runtime_settings", key, default)))
+            cb.checkStateChanged.connect(lambda: self.update_setting("runtime_settings", key, cb.isChecked()))
+            return cb
 
-        cancel_mouse_backstage_layout = QHBoxLayout()
-        cancel_mouse_backstage_label = QLabel("后台取消划词:", font=QFont("SimSun", 18))
-        self.cancel_mouse_backstage_check = QCheckBox()
-        cancel_mouse_backstage_value = self.settings_manager.get_setting(
-            "runtime_settings", "cancel_mouse_backstage"
-        )
-        self.cancel_mouse_backstage_check.setChecked(cancel_mouse_backstage_value)
-        self.cancel_mouse_backstage_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "runtime_settings",
-                "cancel_mouse_backstage",
-                self.cancel_mouse_backstage_check.isChecked(),
-            )
-        )
-        cancel_mouse_backstage_layout.addWidget(cancel_mouse_backstage_label)
-        cancel_mouse_backstage_layout.addWidget(self.cancel_mouse_backstage_check)
+        self.use_select_text_check = _make_check("use_select_text", "启用划词自动捕获", True)
+        self.use_mouse_listen_check = _make_check("use_mouse_listen", "启用鼠标拖拽监听", True)
+        self.use_button_check = _make_check("use_button", "划词后弹出悬浮翻译按钮", True)
+        self.use_hotkey_check = _make_check("use_hotkey", "支持全局热键触发划词翻译", True)
+        self.auto_hide_check = _make_check("auto_hide", "点击主窗口外自动最小化", False)
+        self.cancel_mouse_backstage_check = _make_check("cancel_mouse_backstage", "主窗口隐藏时暂停划词监听", False)
 
-        use_select_text_layout = QHBoxLayout()
-        use_select_text_label = QLabel("划词翻译:", font=QFont("SimSun", 18))
-        self.use_select_text_check = QCheckBox()
-        use_select_text_value = self.settings_manager.get_setting(
-            "runtime_settings", "use_select_text"
-        )
-        self.use_select_text_check.setChecked(use_select_text_value)
-        self.use_select_text_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "runtime_settings",
-                "use_select_text",
-                self.use_select_text_check.isChecked(),
-            )
-        )
-        use_select_text_layout.addWidget(use_select_text_label)
-        use_select_text_layout.addWidget(self.use_select_text_check)
+        form.addRow(_form_label("划词捕获"), self.use_select_text_check)
+        form.addRow(_form_label("鼠标监听"), self.use_mouse_listen_check)
+        form.addRow(_form_label("悬浮按钮"), self.use_button_check)
+        form.addRow(_form_label("热键触发"), self.use_hotkey_check)
+        form.addRow(_form_label("自动最小化"), self.auto_hide_check)
+        form.addRow(_form_label("后台禁用划词"), self.cancel_mouse_backstage_check)
 
-        use_mouse_listen_layout = QHBoxLayout()
-        use_mouse_listen_label = QLabel("鼠标监听:", font=QFont("SimSun", 18))
-        self.use_mouse_listen_check = QCheckBox()
-        use_mouse_listen_value = self.settings_manager.get_setting(
-            "runtime_settings", "use_mouse_listen"
+        self.stacked_widget.addWidget(
+            _wrap_scroll_page("运行与划词", "控制鼠标选区、悬浮按钮与主窗口后台行为。", form)
         )
-        self.use_mouse_listen_check.setChecked(use_mouse_listen_value)
-        self.use_mouse_listen_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "runtime_settings",
-                "use_mouse_listen",
-                self.use_mouse_listen_check.isChecked(),
-            )
-        )
-        use_mouse_listen_layout.addWidget(use_mouse_listen_label)
-        use_mouse_listen_layout.addWidget(self.use_mouse_listen_check)
 
-        use_button_layout = QHBoxLayout()
-        use_button_label = QLabel("按钮翻译:", font=QFont("SimSun", 18))
-        self.use_button_check = QCheckBox()
-        use_button_value = self.settings_manager.get_setting(
-            "runtime_settings", "use_button"
-        )
-        self.use_button_check.setChecked(use_button_value)
-        self.use_button_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "runtime_settings", "use_button", self.use_button_check.isChecked()
-            )
-        )
-        use_button_layout.addWidget(use_button_label)
-        use_button_layout.addWidget(self.use_button_check)
+    def create_window_settings(self):
+        form = QFormLayout()
 
-        use_hotkey_layout = QHBoxLayout()
-        use_hotkey_label = QLabel("快捷键翻译:", font=QFont("SimSun", 18))
-        self.use_hotkey_check = QCheckBox()
-        use_hotkey_value = self.settings_manager.get_setting(
-            "runtime_settings", "use_hotkey"
-        )
-        self.use_hotkey_check.setChecked(use_hotkey_value)
-        self.use_hotkey_check.checkStateChanged.connect(
-            lambda: self.update_setting(
-                "runtime_settings", "use_hotkey", self.use_hotkey_check.isChecked()
-            )
-        )
-        use_hotkey_layout.addWidget(use_hotkey_label)
-        use_hotkey_layout.addWidget(self.use_hotkey_check)
+        self.width_spin = QSpinBox()
+        self.width_spin.setRange(300, 1920)
+        self.width_spin.setSuffix(" px")
+        width_val = self.settings_manager.get_setting("window_settings", "width", WindowSettings.WIDTH)
+        self.width_spin.setValue(int(width_val if width_val is not None else WindowSettings.WIDTH))
+        self.width_spin.valueChanged.connect(lambda val: self.update_setting("window_settings", "width", val))
+        form.addRow(_form_label("主窗口宽度"), self.width_spin)
 
-        layout.addLayout(auto_hide_layout)
-        layout.addLayout(cancel_mouse_backstage_layout)
-        layout.addLayout(use_select_text_layout)
-        layout.addLayout(use_mouse_listen_layout)
-        layout.addLayout(use_button_layout)
-        layout.addLayout(use_hotkey_layout)
-        layout.addStretch()
-        widget.setLayout(layout)
-        widget.setFont(QFont("SimSun", 18))
-        self.stacked_widget.addWidget(widget)
+        self.height_spin = QSpinBox()
+        self.height_spin.setRange(240, 1080)
+        self.height_spin.setSuffix(" px")
+        height_val = self.settings_manager.get_setting("window_settings", "height", WindowSettings.HEIGHT)
+        self.height_spin.setValue(int(height_val if height_val is not None else WindowSettings.HEIGHT))
+        self.height_spin.valueChanged.connect(lambda val: self.update_setting("window_settings", "height", val))
+        form.addRow(_form_label("主窗口高度"), self.height_spin)
+
+        self.always_on_top_check = QCheckBox("主翻译窗口始终置顶")
+        self.always_on_top_check.setChecked(bool(self.settings_manager.get_setting("window_settings", "always_on_top", WindowSettings.ALWAYS_ON_TOP)))
+        self.always_on_top_check.checkStateChanged.connect(
+            lambda: self.update_setting("window_settings", "always_on_top", self.always_on_top_check.isChecked())
+        )
+        form.addRow(_form_label("窗口置顶"), self.always_on_top_check)
+
+        self.hide_input_check = QCheckBox("默认隐藏左侧原文输入框")
+        self.hide_input_check.setChecked(bool(self.settings_manager.get_setting("window_settings", "hide_input", WindowSettings.HIDE_INPUT)))
+        self.hide_input_check.checkStateChanged.connect(
+            lambda: self.update_setting("window_settings", "hide_input", self.hide_input_check.isChecked())
+        )
+        form.addRow(_form_label("隐藏输入"), self.hide_input_check)
+
+        self.hide_output_check = QCheckBox("保留隐藏输出选项")
+        self.hide_output_check.setChecked(bool(self.settings_manager.get_setting("window_settings", "hide_output", WindowSettings.HIDE_OUTPUT)))
+        self.hide_output_check.checkStateChanged.connect(
+            lambda: self.update_setting("window_settings", "hide_output", self.hide_output_check.isChecked())
+        )
+        form.addRow(_form_label("隐藏输出"), self.hide_output_check)
+
+        self.simple_mode_check = QCheckBox("启用极简模式（隐藏顶部与底部控制栏）")
+        self.simple_mode_check.setChecked(bool(self.settings_manager.get_setting("window_settings", "simple_mode", WindowSettings.SIMPLE_MODE)))
+        self.simple_mode_check.checkStateChanged.connect(
+            lambda: self.update_setting("window_settings", "simple_mode", self.simple_mode_check.isChecked())
+        )
+        form.addRow(_form_label("极简模式"), self.simple_mode_check)
+
+        self.stacked_widget.addWidget(
+            _wrap_scroll_page("窗口与外观", "调整主翻译窗口尺寸、置顶与显示模式。", form)
+        )
+
+    def create_general_settings(self):
+        form = QFormLayout()
+
+        self.language_combo = QComboBox()
+        self.language_combo.addItems(["中文", "English", "Español"])
+        lang_val = self.settings_manager.get_setting("general_settings", "language", "中文")
+        idx = self.language_combo.findText(lang_val or "中文")
+        if idx >= 0:
+            self.language_combo.setCurrentIndex(idx)
+        self.language_combo.currentTextChanged.connect(
+            lambda text: self.update_setting("general_settings", "language", text)
+        )
+        form.addRow(_form_label("界面语言"), self.language_combo)
+
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(["Light", "Dark"])
+        theme_val = self.settings_manager.get_setting("general_settings", "theme", "Light")
+        idx = self.theme_combo.findText(theme_val or "Light")
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        self.theme_combo.currentTextChanged.connect(
+            lambda text: self.update_setting("general_settings", "theme", text)
+        )
+        form.addRow(_form_label("主题风格"), self.theme_combo)
+
+        self.font_spin = QSpinBox()
+        self.font_spin.setRange(10, 28)
+        self.font_spin.setSuffix(" pt")
+        font_val = self.settings_manager.get_setting("general_settings", "font_size", 12)
+        self.font_spin.setValue(int(font_val if font_val is not None else 12))
+        self.font_spin.valueChanged.connect(lambda val: self.update_setting("general_settings", "font_size", val))
+        form.addRow(_form_label("翻译正文字号"), self.font_spin)
+
+        font_info = QLabel(f"当前界面字体：{self._font_family}（按当前系统自动匹配原生清晰字体）。")
+        font_info.setObjectName("fieldHint")
+        font_info.setWordWrap(True)
+
+        self.stacked_widget.addWidget(
+            _wrap_scroll_page("通用", "界面字体与通用偏好设置。", form, [font_info])
+        )
 
     def create_ocr_settings(self):
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
+        form = QFormLayout()
         self.ocr_backend_combo = QComboBox()
         self.ocr_enhancement_combo = QComboBox()
         for combo, title, key, remote, default in (
-            (self.ocr_backend_combo, "本地 OCR：", "backend", False, "tesseract"),
-            (self.ocr_enhancement_combo, "手动 API 增强：", "enhancement_backend", True, ""),
+            (self.ocr_backend_combo, "本地 OCR", "backend", False, "tesseract"),
+            (self.ocr_enhancement_combo, "手动 API 增强", "enhancement_backend", True, ""),
         ):
-            label = QLabel(title)
-            label.setBuddy(combo)
             combo.setAccessibleName(title)
             if remote:
                 combo.addItem("不使用", "")
@@ -587,22 +449,23 @@ class SettingsPanel(QWidget):
             combo.currentIndexChanged.connect(
                 lambda _, combo=combo, key=key: self.update_setting("ocr_settings", key, combo.currentData())
             )
-            layout.addWidget(label)
-            layout.addWidget(combo)
+            form.addRow(_form_label(title), combo)
+
         self.ocr_status = QLabel()
+        self.ocr_status.setObjectName("fieldHint")
         self.ocr_status.setWordWrap(True)
-        layout.addWidget(self.ocr_status)
+
         note = QLabel("选择只保存配置，不会安装模型或发出请求。API 增强仅预留手动入口，不自动上传或回退；其余后端尚未接入。")
         note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
+        note.setStyleSheet("font-size: 12px; color: #71717a;")
+
         self.ocr_backend_combo.currentIndexChanged.connect(self.update_ocr_status)
         self.ocr_enhancement_combo.currentIndexChanged.connect(self.update_ocr_status)
         self.update_ocr_status()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(widget)
-        self.stacked_widget.addWidget(scroll)
+
+        self.stacked_widget.addWidget(
+            _wrap_scroll_page("OCR 设置（预留）", "当前截图翻译仅保留基础可用，多后端入口预留备用。", form, [self.ocr_status, note])
+        )
 
     def update_ocr_status(self):
         descriptions = []
@@ -611,167 +474,80 @@ class SettingsPanel(QWidget):
             if backend:
                 info = BACKENDS.get(backend)
                 descriptions.append(f"{info.name}：{info.description}" if info else f"未知 OCR 后端：{backend}")
-        self.ocr_status.setText("\n".join(descriptions))
+        self.ocr_status.setText("\n".join(descriptions) or "当前未启用额外 OCR 后端。")
 
     def display_settings(self, index):
         self.stacked_widget.setCurrentIndex(index)
 
     def update_setting(self, category, key, value):
         self.settings_manager.set_setting(category, key, value)
-        self.settings_changed.emit()  # Emit signal when settings are updated
 
 
 class SettingsWindow(QMainWindow):
-    closed = Signal()  # Signal to notify when the window is closed
-    settings_applied = Signal()  # Signal to notify when settings are applied
+    closed = Signal()
+    settings_applied = Signal()
 
     def __init__(self, settings_manager):
         super().__init__()
-        self.setWindowTitle("设置")
+        self.settings_manager = settings_manager
+        self._snapshot = copy.deepcopy(settings_manager.settings)
+        self._applied = False
+        self.setWindowTitle("设置 · Not Powerful Translator")
         icon = QIcon()
         icon.addFile(":/candy.ico", QSize(), QIcon.Normal, QIcon.On)
         self.setWindowIcon(icon)
-        self.setGeometry(300, 300, 700, 500)
-
-        # 设置窗口样式
-        self.setStyleSheet(
-            """
-            QMainWindow {
-                background-color: #ffffff;
-                border: 1px solid #cccccc;
-                border-radius: 8px;
-            }
-            QMainWindow::title {
-                color: #333333;
-                font-size: 16px;
-                padding-left: 10px;
-            }
-        """
-        )
-
-        # 添加阴影效果
-        self.setWindowFlags(Qt.Window)
+        self.resize(780, 620)
+        self.setMinimumSize(680, 500)
 
         self.settings_panel = SettingsPanel(settings_manager)
 
-        # Add Apply button to the bottom-right corner
-        self.apply_button = QPushButton("应用", self)
-        self.apply_button.setFont(QFont("SimSun", 13))
+        footer = QFrame(self)
+        footer.setObjectName("settingsFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(20, 12, 20, 12)
+        footer_layout.setSpacing(10)
+        footer_layout.addStretch()
+
+        self.cancel_button = QPushButton("取消", footer)
+        self.cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_button.clicked.connect(self.close)
+        footer_layout.addWidget(self.cancel_button)
+
+        self.apply_button = QPushButton("保存并应用", footer)
+        self.apply_button.setProperty("primary", True)
+        self.apply_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_button.clicked.connect(self.applySettings)
+        footer_layout.addWidget(self.apply_button)
 
-        # Create a layout for the button
-        button_layout = QHBoxLayout()
-        button_layout.addStretch()  # Push the button to the right
-        button_layout.addWidget(self.apply_button)
-
-        # Add the button layout to the main layout
-        main_layout = QVBoxLayout()
-        main_layout.addWidget(self.settings_panel)
-        main_layout.addLayout(button_layout)
-
-        # Create a central widget and set the layout
-        central_widget = QWidget()
-        central_widget.setLayout(main_layout)
-        self.setCentralWidget(central_widget)
-
-        # 添加阴影
-        shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(15)
-        shadow.setColor(Qt.black)
-        shadow.setOffset(0, 0)
-        self.settings_panel.setGraphicsEffect(shadow)
-
-        self.settings_panel.settings_changed.connect(self.onSettingsChanged)
-
-    def onSettingsChanged(self):
-        """Handle settings changes."""
-        pass
+        central = QWidget(self)
+        main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+        main_layout.addWidget(self.settings_panel, 1)
+        main_layout.addWidget(footer)
+        self.setCentralWidget(central)
+        apply_windows_titlebar_style(self)
 
     def closeEvent(self, event):
-        self.closed.emit()  # Emit the signal when the window is closed
+        if not self._applied:
+            self.settings_manager.settings = copy.deepcopy(self._snapshot)
+        self.closed.emit()
         super().closeEvent(event)
 
     def applySettings(self):
-        """Apply settings and notify the main window."""
         try:
             self.settings_panel.settings_manager.save_settings()
         except OSError as error:
             QMessageBox.warning(self, "保存失败", str(error))
             return
-        self.settings_applied.emit()  # Emit signal when settings are applied
+        self._applied = True
+        self.settings_applied.emit()
         self.close()
 
 
-class MainWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.settings_manager = SettingsManager()
-        self.init_ui()
-
-    def init_ui(self):
-        self.setWindowTitle("主窗口")
-        self.setGeometry(100, 100, 800, 600)
-
-        menubar = self.menuBar()
-        settings_menu = menubar.addMenu("设置")
-
-        open_settings_action = QAction("打开设置", self)
-        open_settings_action.triggered.connect(self.open_settings_window)
-        settings_menu.addAction(open_settings_action)
-
-        # 设置菜单栏和菜单项的样式
-        self.setStyleSheet(
-            """
-            QMenuBar {
-                background-color: #f0f0f0;
-                color: #333333;
-                font-family: 'SimSun';
-                font-size: 16px;
-            }
-            QMenuBar::item {
-                background-color: #f0f0f0;
-                color: #333333;
-                font-family: 'SimSun';
-                font-size: 16px;
-            }
-            QMenuBar::item:selected {
-                background-color: #d0d0d0;
-            }
-            QMenu {
-                background-color: #f0f0f0;
-                color: #333333;
-                font-family: 'SimSun';
-                font-size: 16px;
-            }
-            QMenu::item {
-                background-color: #f0f0f0;
-                color: #333333;
-                font-family: 'SimSun';
-                font-size: 16px;
-            }
-            QMenu::item:selected {
-                background-color: #d0d0d0;
-            }
-            """
-        )
-
-    def open_settings_window(self):
-        self.settings_window = SettingsWindow(self.settings_manager)
-        self.settings_window.settings_applied.connect(self.onSettingsApplied)
-        self.settings_window.show()
-
-    def onSettingsApplied(self):
-        """Handle the application of settings."""
-        # Update the main window based on new settings
-        print("Settings have been applied.")
-
-
-def main():
-    app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
-    sys.exit(app.exec())
-
-
 if __name__ == "__main__":
-    main()
+    app = QApplication(sys.argv)
+    apply_app_theme(app)
+    win = SettingsWindow(SettingsManager())
+    win.show()
+    sys.exit(app.exec())

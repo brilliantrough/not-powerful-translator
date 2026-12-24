@@ -258,5 +258,115 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
             RuntimeSettings.USE_SELECT_TEXT = orig_select
 
 
+class UiThemeAndSettingsContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_resolve_platform_native_font_priority(self) -> None:
+        from PySide6.QtGui import QFont
+        from utils.ui_theme import make_ui_font, resolve_ui_font_family
+
+        self.assertEqual(
+            resolve_ui_font_family(["SimSun", "Noto Sans SC", "Microsoft YaHei UI"], platform="win32"),
+            "Microsoft YaHei UI",
+        )
+        self.assertEqual(
+            resolve_ui_font_family(["Noto Sans SC", "PingFang SC"], platform="darwin"),
+            "PingFang SC",
+        )
+        self.assertEqual(
+            resolve_ui_font_family(["Microsoft YaHei UI", "Noto Sans CJK SC"], platform="linux"),
+            "Noto Sans CJK SC",
+        )
+        self.assertEqual(
+            make_ui_font(12).hintingPreference(),
+            QFont.HintingPreference.PreferNoHinting,
+        )
+
+    def test_settings_window_builds_without_bing_and_preserves_ocr(self) -> None:
+        from PySide6.QtGui import QFont
+        from PySide6.QtWidgets import QPlainTextEdit
+        from menu.settings_window import SettingsWindow
+        from utils.ui_theme import apply_app_theme, make_ui_font
+
+        apply_app_theme(self._app)
+        for cls_name in ("QAbstractItemView", "QMenu", "QMenuBar", "QMessageBox", "QStatusBar"):
+            self.assertEqual(
+                self._app.font(cls_name).hintingPreference(),
+                QFont.HintingPreference.PreferNoHinting,
+            )
+        editor = QPlainTextEdit()
+        editor.setFont(make_ui_font(20))
+        self.assertGreaterEqual(editor.fontMetrics().height(), 24)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            mgr = SettingsManager(str(cfg))
+            mgr.set_setting("service_settings", "OPENAI_API_KEY", "sk-keep-original")
+            mgr.save_settings()
+
+            win = SettingsWindow(mgr)
+            try:
+                engines = [
+                    win.settings_panel.engine_combo.itemText(i)
+                    for i in range(win.settings_panel.engine_combo.count())
+                ]
+                self.assertEqual(engines, ["Google", "DeepL", "Baidu", "ChatGPT"])
+                self.assertIsNone(win.settings_panel.graphicsEffect())
+                self.assertEqual(
+                    win.settings_panel.list_widget.font().hintingPreference(),
+                    QFont.HintingPreference.PreferNoHinting,
+                )
+                self.assertEqual(
+                    win.menuBar().font().hintingPreference(),
+                    QFont.HintingPreference.PreferNoHinting,
+                )
+                # 编辑密钥后点击取消，内存中的 settings_manager 不应保留未保存修改
+                win.settings_panel.update_setting("service_settings", "OPENAI_API_KEY", "sk-should-revert")
+            finally:
+                win.close()
+            self.assertEqual(
+                mgr.get_setting("service_settings", "OPENAI_API_KEY"),
+                "sk-keep-original",
+            )
+
+    def test_modern_translate_pair_card_states(self) -> None:
+        from mainwindow import _TranslatePairCard, _classify_status_state
+
+        copied: list[bool] = []
+        card = _TranslatePairCard(
+            source_title="英文 · 原文",
+            target_title="中文 · 译文",
+            input_placeholder="in",
+            output_placeholder="out",
+            on_translate=lambda: None,
+            on_copy=lambda: copied.append(True),
+            on_exit_minimal=lambda: None,
+        )
+        try:
+            self.assertEqual(_classify_status_state("正在翻译…"), "busy")
+            self.assertEqual(_classify_status_state("翻译完成"), "ok")
+            self.assertEqual(_classify_status_state("请求失败"), "error")
+            card.input_edit.setPlainText("hello")
+            self.assertEqual(card.char_count_label.text(), "5 字符")
+            card.set_input_hidden(True)
+            self.assertTrue(card.source_pane.isHidden())
+            self.assertTrue(card.target_pane.property("fullWidth"))
+            card.set_minimalist(True)
+            self.assertFalse(card.exit_minimal_btn.isHidden())
+            self.assertTrue(card.source_footer.isHidden())
+            # 空译文时点击复制不应覆盖剪贴板或误报已复制
+            card.copy_btn.click()
+            self.assertEqual(copied, [])
+            self.assertEqual(card.copy_btn.text(), "复制")
+            card.output_view.setPlainText("你好")
+            card.copy_btn.click()
+            self.assertEqual(copied, [True])
+            self.assertEqual(card.copy_btn.text(), "已复制")
+        finally:
+            card.close()
+
+
 if __name__ == "__main__":
     unittest.main()

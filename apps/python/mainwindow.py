@@ -10,12 +10,11 @@ Copyright (c) 2023 by {brilliantrough pzyinnju@163.com}, All Rights Reserved.  "
 
 import re
 import sys
+import time
 import warnings
 from types import MethodType
 
 sys.path.append(".")
-
-import time
 
 from PySide6.QtCore import (
     QObject,
@@ -23,6 +22,7 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QThread,
+    QTimer,
     QUrl,
     Signal,
     Slot,
@@ -32,7 +32,6 @@ from PySide6.QtGui import (
     QCursor,
     QDesktopServices,
     QFocusEvent,
-    QFont,
     QHideEvent,
     QIcon,
     QKeyEvent,
@@ -40,18 +39,27 @@ from PySide6.QtGui import (
     QTextBlockFormat,
     QTextCursor,
 )
+from PySide6.QtNetwork import QNetworkProxyFactory
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
+    QComboBox,
     QFontDialog,
+    QFrame,
+    QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtNetwork import QNetworkProxyFactory
 
 import icon_rc  # noqa: F401  # registers Qt :/ resources
 from getinfo import InfoPopup
-from mainwindow_ui import Ui_MainWindow
 from menu.settings_manager import SettingsManager
 from menu.settings_window import SettingsWindow
 from mouse_listen import MouseListener
@@ -70,24 +78,22 @@ from utils.settings import (
     setProxy,
 )
 from utils.sst import ScreenCaptureTool
+from utils.ui_theme import (
+    apply_app_theme,
+    apply_windows_titlebar_style,
+    configure_high_dpi,
+    make_ui_font,
+)
 from widget.customButton import CustomButton
+from widget.customtextbrowser import CustomTextBrowser
 from widget.dict_panel import DictPanel
 
 
 def check_ip(string: str = None) -> bool:
-    """判断是否为 ip 地址加端口号的形式
-
-    Args:
-        string (str): 待测代理地址
-
-    Returns:
-        bool: 返回真或假
-    """
+    """判断是否为 ip 地址加端口号的形式"""
     pattern = r"(\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|localhost):([0-9]+)"
     return re.match(pattern, str(string)) is not None
 
-
-# import markdown
 
 warnings.filterwarnings("ignore")
 
@@ -99,17 +105,235 @@ SUCCESS = "成功"
 FAILED = "失败"
 
 ABOUT = f"""
-<p style='font-family: Arial, Simsun; font-size: 16px'>不太全能的翻译(not powerful translator){version}</p>
-<p style='font-family: Arial, Simsun; font-size: 16px'>暂无任何许可证</p>
-<p style='font-family: Arial, Simsun; font-size: 16px'>作者：brilliantrough/pezayo</p>
-<p style='font-family: Arial, Simsun; font-size: 16px'>速速去github给我点个star吧</p>
+<p style='font-size: 14px; font-weight: 700;'>不太全能的翻译 (Not Powerful Translator) {version}</p>
+<p style='font-size: 13px; color: #52525b;'>暂无任何许可证</p>
+<p style='font-size: 13px; color: #52525b;'>作者：brilliantrough / pezayo</p>
 """
 
 
-class MainWindow(QMainWindow, Ui_MainWindow):
+def _classify_status_state(status: str) -> str:
+    text = (status or "").strip()
+    if not text or text == "就绪":
+        return "idle"
+    if any(token in text for token in ("正在", "翻译中", "截图")):
+        if "完成" in text:
+            return "ok"
+        if "取消" in text:
+            return "idle"
+        return "busy"
+    if any(token in text for token in ("失败", "错误", "超时", "未配置", "异常", "Error", "error")):
+        return "error"
+    if any(token in text for token in ("完成", "成功", "已复制")):
+        return "ok"
+    return "idle"
+
+
+class _TranslatePairCard(QFrame):
+    """现代双栏翻译卡片：左侧原文输入 + 右侧译文结果与状态。"""
+
+    def __init__(
+        self,
+        source_title: str,
+        target_title: str,
+        input_placeholder: str,
+        output_placeholder: str,
+        on_translate,
+        on_copy,
+        on_exit_minimal,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("translateCard")
+        self._copy_reset_timer = QTimer(self)
+        self._copy_reset_timer.setSingleShot(True)
+        self._copy_reset_timer.timeout.connect(self._reset_copy_state)
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ---- 左侧原文栏 ----
+        self.source_pane = QWidget(self)
+        self.source_pane.setObjectName("sourcePane")
+        src_layout = QVBoxLayout(self.source_pane)
+        src_layout.setContentsMargins(0, 0, 0, 0)
+        src_layout.setSpacing(0)
+
+        src_header = QWidget(self.source_pane)
+        src_header.setFixedHeight(40)
+        src_hl = QHBoxLayout(src_header)
+        src_hl.setContentsMargins(16, 6, 12, 6)
+        src_hl.setSpacing(6)
+
+        src_label = QLabel(source_title, src_header)
+        src_label.setObjectName("paneLangLabel")
+        src_hl.addWidget(src_label)
+        src_hl.addStretch()
+
+        self.clear_btn = QPushButton("清空", src_header)
+        self.clear_btn.setObjectName("ghostMiniBtn")
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.clicked.connect(self._clear_input)
+        src_hl.addWidget(self.clear_btn)
+
+        self.translate_btn = QPushButton("翻译", src_header)
+        self.translate_btn.setObjectName("translateActionBtn")
+        self.translate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.translate_btn.setToolTip("立即翻译 (Enter)")
+        self.translate_btn.clicked.connect(on_translate)
+        src_hl.addWidget(self.translate_btn)
+
+        src_divider = QFrame(self.source_pane)
+        src_divider.setObjectName("paneHeaderDivider")
+        src_divider.setFixedHeight(1)
+
+        self.input_edit = QPlainTextEdit(self.source_pane)
+        self.input_edit.setObjectName("cardInput")
+        self.input_edit.setPlaceholderText(input_placeholder)
+        self.input_edit.textChanged.connect(self._update_char_count)
+
+        self.source_footer = QWidget(self.source_pane)
+        self.source_footer.setFixedHeight(30)
+        src_fl = QHBoxLayout(self.source_footer)
+        src_fl.setContentsMargins(16, 0, 14, 6)
+        src_fl.setSpacing(8)
+        self.char_count_label = QLabel("0 字符", self.source_footer)
+        self.char_count_label.setObjectName("paneMetaHint")
+        src_fl.addWidget(self.char_count_label)
+        src_fl.addStretch()
+        enter_hint = QLabel("Enter 翻译 · Shift+Enter 换行", self.source_footer)
+        enter_hint.setObjectName("paneMetaHint")
+        src_fl.addWidget(enter_hint)
+
+        src_layout.addWidget(src_header)
+        src_layout.addWidget(src_divider)
+        src_layout.addWidget(self.input_edit, 1)
+        src_layout.addWidget(self.source_footer)
+
+        # ---- 中间细分隔线 ----
+        self.pane_divider = QFrame(self)
+        self.pane_divider.setObjectName("paneDivider")
+        self.pane_divider.setFixedWidth(1)
+
+        # ---- 右侧译文栏 ----
+        self.target_pane = QWidget(self)
+        self.target_pane.setObjectName("targetPane")
+        tgt_layout = QVBoxLayout(self.target_pane)
+        tgt_layout.setContentsMargins(0, 0, 0, 0)
+        tgt_layout.setSpacing(0)
+
+        tgt_header = QWidget(self.target_pane)
+        tgt_header.setFixedHeight(40)
+        tgt_hl = QHBoxLayout(tgt_header)
+        tgt_hl.setContentsMargins(16, 6, 12, 6)
+        tgt_hl.setSpacing(8)
+
+        tgt_label = QLabel(target_title, tgt_header)
+        tgt_label.setObjectName("paneLangLabel")
+        tgt_hl.addWidget(tgt_label)
+
+        self.engine_badge = QLabel("Google", tgt_header)
+        self.engine_badge.setObjectName("engineBadge")
+        tgt_hl.addWidget(self.engine_badge)
+        tgt_hl.addStretch()
+
+        self.exit_minimal_btn = QPushButton("退出极简", tgt_header)
+        self.exit_minimal_btn.setObjectName("ghostMiniBtn")
+        self.exit_minimal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.exit_minimal_btn.clicked.connect(on_exit_minimal)
+        self.exit_minimal_btn.hide()
+        tgt_hl.addWidget(self.exit_minimal_btn)
+
+        self.copy_btn = QPushButton("复制", tgt_header)
+        self.copy_btn.setObjectName("ghostMiniBtn")
+        self.copy_btn.setIcon(QIcon(":/icon-copy.svg"))
+        self.copy_btn.setIconSize(QSize(14, 14))
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.setToolTip("复制译文")
+        self.copy_btn.clicked.connect(lambda: self._handle_copy(on_copy))
+        tgt_hl.addWidget(self.copy_btn)
+
+        tgt_divider = QFrame(self.target_pane)
+        tgt_divider.setObjectName("paneHeaderDivider")
+        tgt_divider.setFixedHeight(1)
+
+        self.output_view = CustomTextBrowser(self.target_pane, show_floating_copy=False)
+        self.output_view.setObjectName("cardOutput")
+        self.output_view.setPlaceholderText(output_placeholder)
+
+        self.target_footer = QWidget(self.target_pane)
+        self.target_footer.setFixedHeight(30)
+        tgt_fl = QHBoxLayout(self.target_footer)
+        tgt_fl.setContentsMargins(16, 0, 14, 6)
+        tgt_fl.setSpacing(8)
+        self.status_label = QLabel("就绪", self.target_footer)
+        self.status_label.setObjectName("statusLabel")
+        self.status_label.setProperty("state", "idle")
+        tgt_fl.addWidget(self.status_label)
+        tgt_fl.addStretch()
+        self.hotkey_hint = QLabel("Alt+D 查词", self.target_footer)
+        self.hotkey_hint.setObjectName("paneMetaHint")
+        tgt_fl.addWidget(self.hotkey_hint)
+
+        tgt_layout.addWidget(tgt_header)
+        tgt_layout.addWidget(tgt_divider)
+        tgt_layout.addWidget(self.output_view, 1)
+        tgt_layout.addWidget(self.target_footer)
+
+        root.addWidget(self.source_pane, 1)
+        root.addWidget(self.pane_divider)
+        root.addWidget(self.target_pane, 1)
+
+    def _clear_input(self) -> None:
+        self.input_edit.clear()
+        self.input_edit.setFocus()
+
+    def _update_char_count(self) -> None:
+        count = len(self.input_edit.toPlainText())
+        self.char_count_label.setText(f"{count} 字符")
+
+    def _handle_copy(self, on_copy) -> None:
+        if not self.output_view.toPlainText():
+            return
+        on_copy()
+        self.copy_btn.setText("已复制")
+        self.copy_btn.setProperty("copied", True)
+        self.copy_btn.style().unpolish(self.copy_btn)
+        self.copy_btn.style().polish(self.copy_btn)
+        self._copy_reset_timer.start(1200)
+
+    def _reset_copy_state(self) -> None:
+        self.copy_btn.setText("复制")
+        self.copy_btn.setProperty("copied", False)
+        self.copy_btn.style().unpolish(self.copy_btn)
+        self.copy_btn.style().polish(self.copy_btn)
+
+    def set_status(self, text: str) -> None:
+        label = (text or "").strip() or "就绪"
+        self.status_label.setText(label)
+        state = _classify_status_state(label)
+        if self.status_label.property("state") != state:
+            self.status_label.setProperty("state", state)
+            self.status_label.style().unpolish(self.status_label)
+            self.status_label.style().polish(self.status_label)
+
+    def set_input_hidden(self, hidden: bool) -> None:
+        self.source_pane.setVisible(not hidden)
+        self.pane_divider.setVisible(not hidden)
+        if self.target_pane.property("fullWidth") != hidden:
+            self.target_pane.setProperty("fullWidth", hidden)
+            self.target_pane.style().unpolish(self.target_pane)
+            self.target_pane.style().polish(self.target_pane)
+
+    def set_minimalist(self, enabled: bool) -> None:
+        self.source_footer.setVisible(not enabled)
+        self.target_footer.setVisible(not enabled)
+        self.exit_minimal_btn.setVisible(enabled)
+
+
+class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super(MainWindow, self).__init__(parent)
-        self.setupUi(self)
         self.closing = False
         self.screenshot = ScreenCaptureTool(self)
         self.clipboard = None
@@ -117,6 +341,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.reserve_flag: bool = False
         self.settings_manager = SettingsManager()
         self.dict_panel = DictPanel(self.settings_manager)
+        self._current_mode: int = 0
+
+        self._build_modern_ui()
         self.initSettings()
         self.initMenu()
         self.initVariables()
@@ -125,7 +352,143 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.initActions()
         self.initWindows()
 
-        # self.setEN2ZHOnly()
+    def _build_modern_ui(self) -> None:
+        self.setWindowTitle("Not Powerful Translator")
+        self.resize(840, 480)
+        self.setMinimumSize(620, 360)
+
+        root_widget = QWidget(self)
+        root_widget.setObjectName("appCanvas")
+        root_layout = QVBoxLayout(root_widget)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        # ---- 单行现代顶栏 ----
+        self.app_header = QFrame(root_widget)
+        self.app_header.setObjectName("appHeader")
+        self.app_header.setFixedHeight(50)
+        header_layout = QHBoxLayout(self.app_header)
+        header_layout.setContentsMargins(16, 8, 16, 8)
+        header_layout.setSpacing(8)
+
+        # 分段模式切换（英译汉 | 汉译英 | 双语）
+        mode_segment = QFrame(self.app_header)
+        mode_segment.setObjectName("modeSegment")
+        seg_layout = QHBoxLayout(mode_segment)
+        seg_layout.setContentsMargins(3, 3, 3, 3)
+        seg_layout.setSpacing(2)
+
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self._mode_buttons: list[QPushButton] = []
+        for idx, text in enumerate(("英译汉", "汉译英", "双语")):
+            btn = QPushButton(text, mode_segment)
+            btn.setObjectName("modeSegmentBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.mode_group.addButton(btn, idx)
+            seg_layout.addWidget(btn)
+            self._mode_buttons.append(btn)
+        self._mode_buttons[0].setChecked(True)
+        header_layout.addWidget(mode_segment)
+
+        # 翻译引擎选择
+        self.engineBox = QComboBox(self.app_header)
+        self.engineBox.setObjectName("engineSelect")
+        self.engineBox.addItems(["Google", "DeepL", "Baidu", "OpenAI"])
+        self.engineBox.setMinimumWidth(104)
+        self.engineBox.setCursor(Qt.CursorShape.PointingHandCursor)
+        header_layout.addWidget(self.engineBox)
+
+        header_layout.addStretch()
+
+        # 划词开关胶囊
+        self.selectionBtn = QPushButton("划词", self.app_header)
+        self.selectionBtn.setObjectName("chipToggle")
+        self.selectionBtn.setCheckable(True)
+        self.selectionBtn.setChecked(True)
+        self.selectionBtn.setFixedHeight(32)
+        self.selectionBtn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.selectionBtn.setToolTip("开启/暂停划词翻译 (Shift+Space)")
+        header_layout.addWidget(self.selectionBtn)
+
+        # 查词入口胶囊
+        self.dictBtn = QPushButton("查词", self.app_header)
+        self.dictBtn.setObjectName("dictTrigger")
+        self.dictBtn.setIcon(QIcon(":/icon-search.svg"))
+        self.dictBtn.setIconSize(QSize(14, 14))
+        self.dictBtn.setFixedHeight(32)
+        self.dictBtn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dictBtn.setToolTip("呼出独立查词面板（全局热键默认 Alt+D）")
+        header_layout.addWidget(self.dictBtn)
+
+        # 分隔线
+        header_divider = QFrame(self.app_header)
+        header_divider.setObjectName("headerDivider")
+        header_divider.setFixedSize(1, 18)
+        header_layout.addWidget(header_divider)
+
+        # 置顶 / 截图 / 设置 / 更多 图标按钮
+        self.onTopBtn = self._make_icon_button(":/icon-pin.svg", "始终置顶", checkable=True)
+        self.screenshotBtn = self._make_icon_button(":/icon-capture.svg", "截图翻译")
+        self.settingsBtn = self._make_icon_button(":/icon-settings.svg", "统一设置")
+        self.moreBtn = self._make_icon_button(":/icon-more.svg", "更多选项")
+        header_layout.addWidget(self.onTopBtn)
+        header_layout.addWidget(self.screenshotBtn)
+        header_layout.addWidget(self.settingsBtn)
+        header_layout.addWidget(self.moreBtn)
+
+        root_layout.addWidget(self.app_header)
+
+        # ---- 主翻译画布（双栏现代卡片） ----
+        canvas_body = QWidget(root_widget)
+        body_layout = QVBoxLayout(canvas_body)
+        body_layout.setContentsMargins(16, 14, 16, 16)
+        body_layout.setSpacing(12)
+
+        self.card_en2zh = _TranslatePairCard(
+            source_title="英文 · 原文",
+            target_title="中文 · 译文",
+            input_placeholder="输入英文，Enter 翻译，Shift+Enter 换行",
+            output_placeholder="译文将显示在这里",
+            on_translate=self.en2zhTranslate,
+            on_copy=self.copyZH,
+            on_exit_minimal=lambda: self.actionMinimalist_Mode.setChecked(False),
+            parent=canvas_body,
+        )
+        self.card_zh2en = _TranslatePairCard(
+            source_title="中文 · 原文",
+            target_title="English · 译文",
+            input_placeholder="输入中文，Enter 翻译，Shift+Enter 换行",
+            output_placeholder="Translation will appear here",
+            on_translate=self.zh2enTranslate,
+            on_copy=self.copyEN,
+            on_exit_minimal=lambda: self.actionMinimalist_Mode.setChecked(False),
+            parent=canvas_body,
+        )
+        self.inputEN = self.card_en2zh.input_edit
+        self.outputZH = self.card_en2zh.output_view
+        self.inputZH = self.card_zh2en.input_edit
+        self.outputEN = self.card_zh2en.output_view
+
+        body_layout.addWidget(self.card_en2zh, 1)
+        body_layout.addWidget(self.card_zh2en, 1)
+        self.card_zh2en.hide()
+
+        root_layout.addWidget(canvas_body, 1)
+        self.setCentralWidget(root_widget)
+        apply_windows_titlebar_style(self)
+
+    def _make_icon_button(self, icon_path: str, tooltip: str, *, checkable: bool = False) -> QPushButton:
+        btn = QPushButton(self.app_header)
+        btn.setObjectName("headerIconBtn")
+        btn.setIcon(QIcon(icon_path))
+        btn.setIconSize(QSize(16, 16))
+        btn.setFixedSize(32, 32)
+        btn.setCheckable(checkable)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(tooltip)
+        return btn
 
     def initSettings(self):
         self.settings = self.settings_manager.settings
@@ -153,8 +516,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         )
         self.updateServiceSettings()
         self.setFocusPolicy(Qt.ClickFocus)
-
-        self.setWindowTitle("not-powerful-translator")
+        self.setWindowTitle("Not Powerful Translator")
 
     def saveSettings(self):
         self.settings_manager.save_settings()
@@ -170,8 +532,77 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.cursorZH = self.outputZH.textCursor()
         self.focused_flag: bool = False
 
+    def initMenu(self):
+        self.more_menu = QMenu(self)
+
+        dict_hotkey = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D") or "Alt+D"
+        self.open_dict_action = QAction(f"查单词面板 ({dict_hotkey})", self)
+        self.open_dict_action.setShortcut("Ctrl+Shift+D")
+        self.open_dict_action.triggered.connect(self.summonDictPanel)
+        self.addAction(self.open_dict_action)
+        self.more_menu.addAction(self.open_dict_action)
+
+        open_settings_action = QAction("统一设置…", self)
+        open_settings_action.triggered.connect(self.openSettingsWindow)
+        self.more_menu.addAction(open_settings_action)
+
+        self.more_menu.addSeparator()
+
+        self.actionHide_Input = QAction("隐藏输入框", self)
+        self.actionHide_Input.setCheckable(True)
+        self.more_menu.addAction(self.actionHide_Input)
+
+        self.actionMinimalist_Mode = QAction("极简模式", self)
+        self.actionMinimalist_Mode.setCheckable(True)
+        self.actionMinimalist_Mode.setShortcut("Ctrl+Shift+M")
+        self.addAction(self.actionMinimalist_Mode)
+        self.more_menu.addAction(self.actionMinimalist_Mode)
+
+        self.actionAuto_Copy_EN = QAction("自动复制英文输出", self)
+        self.actionAuto_Copy_EN.setCheckable(True)
+        self.actionAuto_Copy_EN.setChecked(True)
+        self.more_menu.addAction(self.actionAuto_Copy_EN)
+
+        self.actionChatGPT_Stream = QAction("ChatGPT 流式输出", self)
+        self.actionChatGPT_Stream.setCheckable(True)
+        self.actionChatGPT_Stream.setChecked(True)
+        self.more_menu.addAction(self.actionChatGPT_Stream)
+
+        self.actionCancel_Mouse_Backstage = QAction("后台暂停划词监听", self)
+        self.actionCancel_Mouse_Backstage.setCheckable(True)
+        self.more_menu.addAction(self.actionCancel_Mouse_Backstage)
+
+        self.more_menu.addSeparator()
+
+        font_menu = self.more_menu.addMenu("字体设置")
+        self.actionFontZH = QAction("中文字体…", self)
+        self.actionFontEN = QAction("英文字体…", self)
+        font_menu.addAction(self.actionFontZH)
+        font_menu.addAction(self.actionFontEN)
+
+        self.actionProxy = QAction("设置代理…", self)
+        self.actionCheck_Proxy = QAction("检查代理", self)
+        self.actionModify_OpenAI_API = QAction("修改 OpenAI API…", self)
+        self.actionModify_Baidu_API = QAction("修改百度 API…", self)
+        self.more_menu.addAction(self.actionProxy)
+        self.more_menu.addAction(self.actionCheck_Proxy)
+        self.more_menu.addAction(self.actionModify_OpenAI_API)
+        self.more_menu.addAction(self.actionModify_Baidu_API)
+
+        self.more_menu.addSeparator()
+
+        self.actionManual = QAction("帮助手册", self)
+        self.actionAbout = QAction("关于", self)
+        self.more_menu.addAction(self.actionManual)
+        self.more_menu.addAction(self.actionAbout)
+
+    def _show_more_menu(self) -> None:
+        anchor = self.moreBtn.mapToGlobal(QPoint(self.moreBtn.width(), self.moreBtn.height() + 4))
+        menu_w = self.more_menu.sizeHint().width()
+        self.more_menu.exec(QPoint(anchor.x() - menu_w, anchor.y()))
+
     def initActions(self):
-        self.copyZHBtn.clicked.connect(self.copyZH)
+        self.actionHide_Input.toggled.connect(self.hideInputChanged)
         self.actionChatGPT_Stream.toggled.connect(self.setChatGPTStream)
         self.setChatGPTStream()
         self.actionProxy.triggered.connect(self.setProxy)
@@ -183,35 +614,53 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.actionModify_Baidu_API.triggered.connect(self.modifyBaiduAPI)
         self.actionModify_OpenAI_API.triggered.connect(self.modifyOpenAIAPI)
         self.actionMinimalist_Mode.toggled.connect(self.minimalistMode)
-        self.actionCancel_Mouse_Backstage.triggered.connect(self.cancelMouseBackstage)
+        self.actionCancel_Mouse_Backstage.toggled.connect(self.cancelMouseBackstage)
 
     def initButtons(self):
         self.inputEN.installEventFilter(self)
         self.inputZH.installEventFilter(self)
-        self.exitBtn.clicked.connect(self.close)
-        self.onTopCheckBox.checkStateChanged.connect(self.onTopCheckBoxChanged)
+        self.mode_group.idClicked.connect(self._on_mode_selected)
         self.engineBox.currentIndexChanged.connect(self.selectEngine)
-        self.modeBox.currentIndexChanged.connect(self.updateWindow)
-        self.selectionCheckBox.checkStateChanged.connect(self.selectionCheckBoxChanged)
+        self.selectionBtn.toggled.connect(self.selectionToggled)
+        self.onTopBtn.toggled.connect(self.onTopToggled)
+        self.dictBtn.clicked.connect(self.summonDictPanel)
         self.screenshotBtn.clicked.connect(self.screenshotTranslate)
-        self.hideInputCheckBox.checkStateChanged.connect(self.updateWindow)
+        self.settingsBtn.clicked.connect(self.openSettingsWindow)
+        self.moreBtn.clicked.connect(self._show_more_menu)
+
         self.customButton = CustomButton(self, self.selectTextThread.mouseListener)
         self.customButton.onClick = MethodType(clickFunc, self.customButton)
         self.customButton.clicked.connect(self.customButton.onClick)
 
     def initWindows(self):
-        self.setWindowTitle("not-powerful-translator")
+        self.setWindowTitle("Not Powerful Translator")
         self.setIcon(":/candy.ico")
         self.updateWindowSettings()
         self.updateRuntimeSettings()
+        self._refresh_engine_badges()
 
-    # record the window size when the window is resized
     def resizeEvent(self, event):
         self.width = self.size().width()
         self.height = self.size().height()
         self.settings_manager.set_setting("window_settings", "width", self.width)
         self.settings_manager.set_setting("window_settings", "height", self.height)
         super().resizeEvent(event)
+
+    def _on_mode_selected(self, mode_index: int) -> None:
+        self._current_mode = mode_index
+        self.updateWindow()
+
+    def _format_engine_badge(self) -> str:
+        idx = self.engineBox.currentIndex()
+        if idx == 3:
+            model = (Settings.OPENAI_MODEL or "").strip()
+            return f"OpenAI · {model}" if model else "OpenAI"
+        return self.engineBox.currentText() or "Google"
+
+    def _refresh_engine_badges(self) -> None:
+        badge = self._format_engine_badge()
+        self.card_en2zh.engine_badge.setText(badge)
+        self.card_zh2en.engine_badge.setText(badge)
 
     def selectEngine(self):
         if self.engineBox.currentIndex() == 0:
@@ -234,41 +683,21 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.settings_manager.set_setting(
                 "service_settings", "translation_engine", "ChatGPT"
             )
+        self._refresh_engine_badges()
 
     def updateWindow(self):
-        if self.modeBox.currentIndex() == 0:
-            self.statusEN.show()
-            self.statusZH.hide()
-            self.outputZH.show()
-            self.outputEN.hide()
-            self.inputZH.hide()
-            (
-                self.inputEN.show()
-                if not self.hideInputCheckBox.isChecked()
-                else self.inputEN.hide()
-            )
-
-        elif self.modeBox.currentIndex() == 1:
-            self.statusEN.hide()
-            self.statusZH.show()
-            self.outputZH.hide()
-            self.outputEN.show()
-            self.inputEN.hide()
-            (
-                self.inputZH.show()
-                if not self.hideInputCheckBox.isChecked()
-                else self.inputZH.hide()
-            )
+        hide_input = self.actionHide_Input.isChecked()
+        self.card_en2zh.set_input_hidden(hide_input)
+        self.card_zh2en.set_input_hidden(hide_input)
+        if self._current_mode == 0:
+            self.card_en2zh.show()
+            self.card_zh2en.hide()
+        elif self._current_mode == 1:
+            self.card_en2zh.hide()
+            self.card_zh2en.show()
         else:
-            self.statusEN.show()
-            self.outputZH.show()
-            self.outputEN.show()
-            if not self.hideInputCheckBox.isChecked():
-                self.inputZH.show()
-                self.inputEN.show()
-            else:
-                self.inputZH.hide()
-                self.inputEN.hide()
+            self.card_en2zh.show()
+            self.card_zh2en.show()
 
     def initSelectTextThread(self):
         select_hotkey = self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q")
@@ -299,34 +728,43 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.selectTextThread.wait()
 
     def setIcon(self, icon_path: str) -> None:
-        """用来设置窗口图标的函数
-
-        Args:
-            icon_path (str): 图标的 qrc 路径
-        """
         icon = QIcon()
         icon.addFile(icon_path, QSize(), QIcon.Normal, QIcon.On)
         self.setWindowIcon(icon)
 
     def zh2enTranslate(self):
-        self.statusZH.setText("正在翻译...")
+        text = self.inputZH.toPlainText()
+        if not text.strip():
+            self.card_zh2en.set_status("请输入要翻译的中文")
+            return
+        self.card_zh2en.set_status("正在翻译…")
         self.outputEN.setText("")
         self.setCursorFormat(self.cursorEN)
-        self.zh2en.translate(self.engine, self.inputZH.toPlainText())
+        self.zh2en.translate(self.engine, text)
 
     def en2zhTranslate(self):
-        self.statusEN.setText("正在翻译...")
+        text = self.inputEN.toPlainText()
+        if not text.strip():
+            self.card_en2zh.set_status("请输入要翻译的英文")
+            return
+        self.card_en2zh.set_status("正在翻译…")
         self.outputZH.setText("")
         self.setCursorFormat(self.cursorZH)
-        self.en2zh.translate(self.engine, self.inputEN.toPlainText())
+        self.en2zh.translate(self.engine, text)
 
     def translateAll(self):
         self.zh2enTranslate()
         self.en2zhTranslate()
 
+    def _ensure_en2zh_visible(self) -> None:
+        if self._current_mode == 1:
+            self._mode_buttons[0].setChecked(True)
+            self._on_mode_selected(0)
+
     def translateSelectedText(self, text):
         if self.closing or self.screenshot.busy or self.dict_panel.isActiveWindow():
             return
+        self._ensure_en2zh_visible()
         self.inputEN.setPlainText(text)
         self.en2zhTranslate()
 
@@ -368,7 +806,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.settings_manager.set_setting("service_settings", "OPENAI_API_KEY", api_key)
         self.openaibase = Settings.OPENAI_BASE_URL = self.settings_manager.get_openai_base_url()
         self.openaikey = Settings.OPENAI_API_KEY = api_key
-        # self.saveSettings()
         del self.popup
         self.selectTextThread.resume()
 
@@ -381,9 +818,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             return
         self.baiduid, self.baidukey = baidu_id, baidu_key
         Settings.BAIDU_APP_ID, Settings.BAIDU_API_KEY = baidu_id, baidu_key
-        self.settings["BAIDU_APP_ID"] = baidu_id
-        self.settings["BAIDU_KEY"] = baidu_key
-        # self.saveSettings()
+        self.settings_manager.set_setting("service_settings", "BAIDU_APP_ID", baidu_id)
+        self.settings_manager.set_setting("service_settings", "BAIDU_KEY", baidu_key)
         del self.popup
         self.selectTextThread.resume()
 
@@ -404,41 +840,31 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     @Slot(str, str)
     def getOutputZH(self, result: str, status: str):
         self.cursorZH.insertText(result)
-        self.statusEN.setText(status)
+        self.card_en2zh.set_status(status)
 
     @Slot(str, str)
     def getOutputEN(self, result: str, status: str):
         self.cursorEN.insertText(result)
-        self.statusZH.setText(status)
+        self.card_zh2en.set_status(status)
         self.autoCopyEN()
 
-    def onTopCheckBoxChanged(self):
-        if self.onTopCheckBox.isChecked():
-            WindowSettings.ALWAYS_ON_TOP = True
-            self.setWindowFlags(Qt.WindowStaysOnTopHint)
-            self.settings_manager.set_setting("window_settings", "always_on_top", True)
-            time.sleep(0.2)  # NOTE: must set in Linux or the window will not be on top
-            self.show()
-        else:
-            WindowSettings.ALWAYS_ON_TOP = False
-            self.setWindowFlags(Qt.Widget)
-            self.show()
-            self.settings_manager.set_setting("window_settings", "always_on_top", False)
-        # self.settings_manager.save_settings()
+    def onTopToggled(self, checked: bool):
+        self.onTopBtn.setIcon(QIcon(":/icon-pin-active.svg" if checked else ":/icon-pin.svg"))
+        WindowSettings.ALWAYS_ON_TOP = checked
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, checked)
+        self.settings_manager.set_setting("window_settings", "always_on_top", checked)
+        if checked and sys.platform != "win32":
+            time.sleep(0.2)  # Linux WM 需要短暂间隔使置顶标志生效
+        self.show()
+        apply_windows_titlebar_style(self)
 
-    def hideInputCheckBoxChanged(self):
-        if self.hideInputCheckBox.isChecked():
-            self.inputEN.hide()
-            self.inputZH.hide()
-            self.settings_manager.set_setting("window_settings", "hide_input", True)
-        else:
-            self.inputZH.show()
-            self.inputEN.show()
-            self.settings_manager.set_setting("window_settings", "hide_input", False)
-        # self.settings_manager.save_settings()
+    def hideInputChanged(self, checked: bool):
+        WindowSettings.HIDE_INPUT = checked
+        self.settings_manager.set_setting("window_settings", "hide_input", checked)
+        self.updateWindow()
 
-    def selectionCheckBoxChanged(self):
-        RuntimeSettings.USE_SELECT_TEXT = self.selectionCheckBox.isChecked()
+    def selectionToggled(self, checked: bool):
+        RuntimeSettings.USE_SELECT_TEXT = checked
         self.settings_manager.set_setting(
             "runtime_settings", "use_select_text", RuntimeSettings.USE_SELECT_TEXT
         )
@@ -460,9 +886,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def setCursorFormat(self, cursor):
         cursor.movePosition(QTextCursor.Start)
         block_format = QTextBlockFormat()
-        block_format.setLineHeight(
-            150, QTextBlockFormat.ProportionalHeight.value
-        )  # Set line height
+        block_format.setLineHeight(150, QTextBlockFormat.ProportionalHeight.value)
         cursor.setBlockFormat(block_format)
 
     def setChatGPTStream(self):
@@ -472,7 +896,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         proxy, ok = QInputDialog.getText(
             self,
             "设置代理",
-            "<font><span style='font-family: Simsun; font-size: 16px'>请输入代理地址，例如：127.0.0.1:7890</span>",
+            "请输入代理地址，例如：127.0.0.1:7890",
         )
         proxy = str(proxy)
         if ok and check_ip(proxy):
@@ -485,7 +909,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 self.port,
             )
             self.dict_panel.apply_settings()
-            # self.saveSettings()
             self.msgBox(
                 "设置代理", "代理成功设置为：http://" + proxy, QMessageBox.Information
             )
@@ -498,7 +921,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def msgBox(self, title, text, icon):
         msg_box = QMessageBox(self)
-        msg_box.setFont(QFont("Simsun", 13))
         msg_box.setText(text)
         msg_box.setWindowTitle(title)
         msg_box.setStandardButtons(QMessageBox.Ok)
@@ -528,32 +950,21 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.settings_manager.set_setting(
             "window_settings", "simple_mode", WindowSettings.SIMPLE_MODE
         )
-        if WindowSettings.SIMPLE_MODE:
-            self.display_widget.hide()
-            self.func_widget.hide()
-        else:
-            self.display_widget.show()
-            self.func_widget.show()
+        self.app_header.setVisible(not WindowSettings.SIMPLE_MODE)
+        self.card_en2zh.set_minimalist(WindowSettings.SIMPLE_MODE)
+        self.card_zh2en.set_minimalist(WindowSettings.SIMPLE_MODE)
 
     def setFontZH(self):
-        """set font of each text edit"""
         ok, font = QFontDialog.getFont(parent=self)
         if ok:
             self.inputZH.setFont(font)
             self.outputZH.setFont(font)
 
     def setFontEN(self):
-        """set font of each text edit"""
         ok, font = QFontDialog.getFont(parent=self)
         if ok:
             self.inputEN.setFont(font)
             self.outputEN.setFont(font)
-
-    def setEN2ZHOnly(self):
-        self.outputZH.show()
-        self.inputEN.show()
-        self.outputEN.hide()
-        self.inputZH.hide()
 
     def screenshotTranslate(self):
         """截图翻译"""
@@ -564,45 +975,38 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         RuntimeSettings.AUTO_HIDE = False
         RuntimeSettings.USE_MOUSE_LISTEN = False
         self.customButton.hide()
-        self.statusEN.setText("正在截图，Esc 或右键取消…")
+        self._ensure_en2zh_visible()
+        self.card_en2zh.set_status("正在截图，Esc 或右键取消…")
         self.screenshot.start()
 
     @Slot()
     def sst_finished_slot(self):
         self.inputEN.setPlainText(self.screenshot.text_todo)
         self.outputZH.setPlainText(self.screenshot.text_trans)
-        self.statusEN.setText("截图翻译完成")
+        self.card_en2zh.set_status("截图翻译完成")
         RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
         RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
 
     @Slot()
     def sst_begin_slot(self):
-        self.statusEN.setText("正在截图翻译...")
+        self.card_en2zh.set_status("正在截图翻译…")
         if self.isMinimized() or self.isHidden():
             self.showNormal()
 
     @Slot(str)
     def sst_failed_slot(self, status):
-        self.statusEN.setText(status)
+        self.card_en2zh.set_status(status)
         RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
         RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
 
     @Slot()
     def sst_canceled_slot(self):
-        self.statusEN.setText("已取消截图")
+        self.card_en2zh.set_status("已取消截图")
         RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
         RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
 
     def eventFilter(self, obj, event):
-        """重写事件过滤器，用来实现 shift+enter 换行，enter 翻译
-
-        Args:
-            obj (QWidget):  事件发生的对象
-            event (QEvent): 发生的事件
-
-        Returns:
-            bool:  是否拦截事件
-        """
+        """事件过滤器：Shift+Space 切划词，Shift+Enter 换行，Enter 翻译。"""
         if event.type() == 17 or event.type() == 18:
             return False
         if (
@@ -611,7 +1015,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             and event.modifiers() == (Qt.ShiftModifier)
         ):
             RuntimeSettings.USE_SELECT_TEXT = not RuntimeSettings.USE_SELECT_TEXT
-            self.selectionCheckBox.setChecked(RuntimeSettings.USE_SELECT_TEXT)
+            self.selectionBtn.setChecked(RuntimeSettings.USE_SELECT_TEXT)
             return True
         if obj == self.inputZH or obj == self.inputEN:
             if (
@@ -651,6 +1055,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if RuntimeSettings.CANCEL_MOUSE_BACKSTAGE and not self.screenshot.busy and not self.closing:
             self.selectTextThread.resume()
         super().showEvent(event)
+        apply_windows_titlebar_style(self)
 
     def closeEvent(self, event) -> None:
         self.closing = True
@@ -658,32 +1063,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.en2zh.cancel()
         self.dict_panel.shutdown()
         self.screenshot.shutdown()
-        self.statusEN.setText("正在关闭...")
-        self.statusZH.setText("正在关闭...")
+        self.card_en2zh.set_status("正在关闭…")
+        self.card_zh2en.set_status("正在关闭…")
         self.settings_manager.save_settings()
         print("closeEvent")
         self.endSelectTextThread()
         super().closeEvent(event)
         QApplication.instance().quit()
-
-    def initMenu(self):
-        menubar = self.menuBar()
-        settings_menu = menubar.addMenu("Menu")
-        font = QFont()
-        font.setFamily("SimSun")
-        font.setPointSize(11)
-
-        dict_hotkey = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D") or "Alt+D"
-        self.open_dict_action = QAction(f"查单词面板 ({dict_hotkey})", self)
-        self.open_dict_action.setFont(font)
-        self.open_dict_action.setShortcut("Ctrl+Shift+D")
-        self.open_dict_action.triggered.connect(self.summonDictPanel)
-        settings_menu.addAction(self.open_dict_action)
-
-        open_settings_action = QAction("打开统一设置菜单", self)
-        open_settings_action.setFont(font)
-        open_settings_action.triggered.connect(self.openSettingsWindow)
-        settings_menu.addAction(open_settings_action)
 
     def cancelMouseBackstage(self):
         RuntimeSettings.CANCEL_MOUSE_BACKSTAGE = (
@@ -702,7 +1088,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.updateRuntimeSettings()
         self.updateServiceSettings()
         self.releaseConditionVariables()
-        # 焦点回到主窗口
         self.setFocus()
         if self.isMinimized() or self.isHidden():
             self.showNormal()
@@ -735,19 +1120,18 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             "window_settings", "simple_mode", WindowSettings.SIMPLE_MODE
         )
         self.resize(WindowSettings.WIDTH, WindowSettings.HEIGHT)
-        self.actionMinimalist_Mode.setChecked(WindowSettings.SIMPLE_MODE)
-        self.onTopCheckBox.setChecked(WindowSettings.ALWAYS_ON_TOP)
-        self.hideInputCheckBox.setChecked(WindowSettings.HIDE_INPUT)
-        self.copyZHBtn.hide()
-        self.exitBtn.hide()
-        self.engineBox.setCurrentIndex(
-            ENGINE_NAME_DICT[
-                self.settings_manager.get_setting(
-                    "service_settings", "translation_engine"
-                )
-            ]
-        )
+        self.actionMinimalist_Mode.setChecked(bool(WindowSettings.SIMPLE_MODE))
+        self.onTopBtn.setChecked(bool(WindowSettings.ALWAYS_ON_TOP))
+        self.actionHide_Input.setChecked(bool(WindowSettings.HIDE_INPUT))
+        font_size = self.settings_manager.get_setting("general_settings", "font_size", 12)
+        editor_font = make_ui_font(max(10, min(28, int(font_size if font_size is not None else 12))))
+        for editor in (self.inputEN, self.inputZH, self.outputEN, self.outputZH):
+            editor.setFont(editor_font)
+            editor.document().setDefaultFont(editor_font)
+        engine_name = self.settings_manager.get_setting("service_settings", "translation_engine", "Google")
+        self.engineBox.setCurrentIndex(ENGINE_NAME_DICT.get(engine_name, Engine.GOOGLE))
         self.selectEngine()
+        self.updateWindow()
         self.show()
 
     def updateRuntimeSettings(self):
@@ -770,10 +1154,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             "runtime_settings", "cancel_mouse_backstage"
         )
         self.auto_hide_flag = RuntimeSettings.AUTO_HIDE
-        self.selectionCheckBox.setChecked(RuntimeSettings.USE_SELECT_TEXT)
+        self.selectionBtn.setChecked(bool(RuntimeSettings.USE_SELECT_TEXT))
         self.mouse_listen_flag = RuntimeSettings.USE_MOUSE_LISTEN
         self.actionCancel_Mouse_Backstage.setChecked(
-            RuntimeSettings.CANCEL_MOUSE_BACKSTAGE
+            bool(RuntimeSettings.CANCEL_MOUSE_BACKSTAGE)
         )
 
     def updateServiceSettings(self):
@@ -786,6 +1170,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         Settings.OPENAI_API_KEY = self.settings_manager.get_setting(
             "service_settings", "OPENAI_API_KEY"
         )
+        self.openaikey = Settings.OPENAI_API_KEY
         Settings.OPENAI_BASE_URL = self.settings_manager.get_openai_base_url()
         self.openaibase = Settings.OPENAI_BASE_URL
         Settings.BAIDU_APP_ID = self.settings_manager.get_setting(
@@ -794,12 +1179,20 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         Settings.BAIDU_API_KEY = self.settings_manager.get_setting(
             "service_settings", "BAIDU_KEY"
         )
+        self.baiduid = Settings.BAIDU_APP_ID
+        self.baidukey = Settings.BAIDU_API_KEY
         Settings.PROXY = self.settings_manager.get_setting("service_settings", "proxy")
         self.dict_panel.apply_settings()
         select_hotkey = self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q") or "Alt+Q"
         dict_hotkey = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D") or "Alt+D"
         if hasattr(self, "open_dict_action"):
             self.open_dict_action.setText(f"查单词面板 ({dict_hotkey})")
+        if hasattr(self, "dictBtn"):
+            self.dictBtn.setToolTip(f"呼出独立查词面板（全局热键 {dict_hotkey}）")
+        if hasattr(self, "card_en2zh"):
+            self.card_en2zh.hotkey_hint.setText(f"{dict_hotkey} 查词")
+            self.card_zh2en.hotkey_hint.setText(f"{dict_hotkey} 查词")
+            self._refresh_engine_badges()
         if hasattr(self, "selectTextThread"):
             self.selectTextThread.mouseListener.update_hotkeys(select_hotkey, dict_hotkey)
 
@@ -809,7 +1202,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             return
         pos = QCursor.pos()
         self.move(pos.x(), pos.y())
-        self.showNormal()  # Restore the window if it is minimized
+        self.showNormal()
 
 
 class Translation(QObject):
@@ -826,10 +1219,11 @@ class Translation(QObject):
         self.cancel()
         self.translator = ENGINE_TUPLE[engine](*ARGS_TUPLE[engine](0))
         setProxy(self.translator)
-        request = (self.translator.en2zh(text) if self.en2zh else self.translator.zh2en(text))
+        request = self.translator.en2zh(text) if self.en2zh else self.translator.zh2en(text)
         self.request = request
-        request.text.connect(lambda text: self.output(text, "正在翻译...")
-                             if self.request is request else None)
+        request.text.connect(
+            lambda text: self.output(text, "正在翻译…") if self.request is request else None
+        )
         request.finished.connect(lambda result, status: self._finished(request, status))
 
     def _finished(self, request, status):
@@ -878,7 +1272,6 @@ class SelectTextThread(QThread):
             self.select_finished.emit(text)
 
     def moveToMousePosition(self):
-        # self.parent.customButton.moveToMousePosition()
         if self.parent.closing or self.parent.screenshot.busy:
             return
         with GlobalConditionVariables.CV_BUTTON_KEY_LISTEN:
@@ -914,7 +1307,9 @@ class SelectTextThread(QThread):
 
 
 def main():
+    configure_high_dpi()
     app = QApplication([])
+    apply_app_theme(app)
     QNetworkProxyFactory.setUseSystemConfiguration(True)
     window = MainWindow()
     window.show()

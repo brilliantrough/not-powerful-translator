@@ -2,5 +2,15 @@
   <qresource>
     <file>candy.ico</file>
     <file>copy.svg</file>
+    <file>check.svg</file>
+    <file>chevron-down.svg</file>
+    <file>chevron-up.svg</file>
+    <file>icon-search.svg</file>
+    <file>icon-capture.svg</file>
+    <file>icon-pin.svg</file>
+    <file>icon-pin-active.svg</file>
+    <file>icon-settings.svg</file>
+    <file>icon-more.svg</file>
+    <file>icon-copy.svg</file>
   </qresource>
 </RCC>

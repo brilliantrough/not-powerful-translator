@@ -6,11 +6,10 @@ import html
 import time
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeyEvent
+from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,94 +30,107 @@ from utils.dict_engine import (
     has_configured_openai_key,
 )
 from utils.settings import setProxy
+from utils.ui_theme import (
+    apply_windows_rounded_corners,
+    build_css_font_stack,
+    make_ui_font,
+    resolve_ui_font_family,
+)
 
-_PANEL_WIDTH = 620
-_CARD_STYLE = """
+_PANEL_WIDTH = 660
+
+
+def _build_card_stylesheet() -> str:
+    return """
 QFrame#dictCard {
     background-color: #ffffff;
-    border: 1px solid #dce2ea;
-    border-radius: 14px;
+    border: 1px solid #d4d4d8;
+    border-radius: 0px;
 }
 QLabel#dictBadge {
-    background-color: #eef2ff;
-    color: #3730a3;
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #dbeafe;
     border-radius: 7px;
-    padding: 4px 9px;
-    font-size: 12px;
-    font-weight: 600;
+    padding: 4px 10px;
+    font-size: 13px;
 }
 QLineEdit#dictInput {
     border: none;
     background: transparent;
-    color: #0f172a;
+    color: #18181b;
     font-size: 16px;
     padding: 6px 4px;
-    selection-background-color: #c7d2fe;
-    selection-color: #0f172a;
+    selection-background-color: #dbeafe;
+    selection-color: #18181b;
 }
 QPushButton#dictActionBtn {
-    background-color: #f1f5f9;
-    color: #334155;
-    border: 1px solid #e2e8f0;
+    background-color: #f4f4f5;
+    color: #27272a;
+    border: 1px solid #e4e4e7;
     border-radius: 7px;
-    padding: 5px 10px;
-    font-size: 12px;
-    font-weight: 500;
+    padding: 6px 11px;
+    font-size: 13px;
 }
 QPushButton#dictActionBtn:hover {
-    background-color: #e2e8f0;
-    color: #0f172a;
+    background-color: #e4e4e7;
+    color: #18181b;
 }
 QPushButton#dictActionBtn:checked {
-    background-color: #e0e7ff;
-    border-color: #818cf8;
-    color: #3730a3;
+    background-color: #eff6ff;
+    border-color: #93c5fd;
+    color: #1d4ed8;
 }
 QPushButton#dictAiBtn {
-    background-color: #4f46e5;
+    background-color: #2563eb;
     color: #ffffff;
-    border: none;
+    border: 1px solid #2563eb;
     border-radius: 7px;
-    padding: 5px 11px;
-    font-size: 12px;
-    font-weight: 600;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 700;
 }
 QPushButton#dictAiBtn:hover {
-    background-color: #4338ca;
+    background-color: #1d4ed8;
+    border-color: #1d4ed8;
 }
 QPushButton#dictAiBtn:disabled {
-    background-color: #a5b4fc;
+    background-color: #93c5fd;
+    border-color: #93c5fd;
 }
 QListWidget#dictSuggest {
     border: none;
-    border-top: 1px solid #f1f5f9;
-    background: transparent;
+    border-top: 1px solid #eceef2;
+    background: #ffffff;
     outline: none;
-    padding: 4px 6px;
-    font-size: 13px;
+    padding: 5px 8px;
+    font-size: 14px;
 }
 QListWidget#dictSuggest::item {
-    padding: 6px 10px;
-    border-radius: 6px;
-    color: #1e293b;
+    padding: 7px 10px;
+    border-radius: 7px;
+    color: #18181b;
 }
 QListWidget#dictSuggest::item:selected,
 QListWidget#dictSuggest::item:hover {
-    background-color: #eef2ff;
-    color: #1e1b4b;
+    background-color: #eff6ff;
+    color: #1d4ed8;
 }
 QTextBrowser#dictResult {
     border: none;
-    border-top: 1px solid #f1f5f9;
-    background: transparent;
-    padding: 8px 14px 10px 14px;
-    color: #1e293b;
-    font-size: 14px;
+    border-top: 1px solid #eceef2;
+    border-radius: 0px;
+    background: #ffffff;
+    padding: 12px 18px 12px 18px;
+    color: #18181b;
+    font-size: 15px;
 }
 QLabel#dictStatus {
-    color: #64748b;
-    font-size: 11px;
-    padding: 2px 14px 8px 14px;
+    color: #52525b;
+    background-color: #fafafa;
+    border-top: 1px solid #eceef2;
+    font-size: 12px;
+    padding: 6px 16px;
 }
 """
 
@@ -129,32 +141,35 @@ def render_dict_card_html(
     dict_status: str = "",
     ai_text: str = "",
     ai_status: str = "",
+    font_family: str | None = None,
 ) -> str:
-    """将词典条目与可选 AI 深化内容渲染为简洁 HTML 卡片。"""
+    """将词典条目与可选 AI 深化内容渲染为高清晰度、较大字号的 HTML 卡片。"""
+    css_fonts = build_css_font_stack(font_family or resolve_ui_font_family())
     parts: list[str] = [
         "<style>"
-        "body { font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif; color: #1e293b; margin: 0; }"
-        ".head { font-size: 22px; font-weight: 700; color: #0f172a; }"
-        ".tag { background: #eef2ff; color: #4338ca; font-size: 11px; padding: 1px 6px; border-radius: 4px; }"
-        ".phones { color: #475569; font-size: 13px; margin: 4px 0 10px 0; }"
-        ".sense { margin: 4px 0; line-height: 1.5; }"
-        ".pos { color: #4f46e5; font-weight: 700; margin-right: 6px; }"
-        ".sec { margin-top: 11px; font-size: 12px; font-weight: 700; color: #64748b; }"
-        ".wfs { color: #475569; font-size: 12px; margin-top: 8px; }"
-        ".phr { margin: 3px 0; font-size: 13px; }"
-        ".phr-hw { font-weight: 600; color: #0f172a; }"
-        ".ex-en { margin: 5px 0 1px 0; font-size: 13px; color: #0f172a; }"
-        ".ex-zh { margin: 0 0 4px 0; font-size: 12px; color: #64748b; }"
-        ".empty { color: #64748b; font-size: 13px; margin: 6px 0; }"
-        ".ai-box { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }"
-        ".ai-title { font-size: 12px; font-weight: 700; color: #4338ca; margin-bottom: 6px; }"
-        ".ai-body { font-size: 13px; line-height: 1.6; color: #1e293b; white-space: pre-wrap; }"
+        f"body {{ font-family: {css_fonts}; color: #18181b; margin: 0; }}"
+        ".head { font-size: 24px; font-weight: 700; color: #18181b; }"
+        ".tag { background: #eff6ff; color: #1d4ed8; font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 4px; }"
+        ".phones { color: #3f3f46; font-size: 14px; margin: 5px 0 12px 0; }"
+        ".sense { margin: 5px 0; font-size: 16px; line-height: 1.65; color: #18181b; }"
+        ".pos { color: #1d4ed8; background: #eff6ff; font-size: 13px; font-weight: 700; padding: 1px 6px; border-radius: 4px; }"
+        ".sec { margin-top: 14px; margin-bottom: 4px; font-size: 13px; font-weight: 700; color: #52525b; }"
+        ".wfs { color: #3f3f46; font-size: 14px; margin-top: 10px; line-height: 1.6; }"
+        ".phr { margin: 5px 0; font-size: 15px; line-height: 1.6; color: #27272a; }"
+        ".phr-hw { font-weight: 700; color: #18181b; }"
+        ".ex-en { margin: 7px 0 2px 0; font-size: 15px; line-height: 1.55; color: #18181b; }"
+        ".ex-zh { margin: 0 0 6px 0; font-size: 14px; line-height: 1.6; color: #3f3f46; }"
+        ".empty { color: #52525b; font-size: 15px; margin: 8px 0; }"
+        ".ai-box { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #d4d4d8; }"
+        ".ai-title { font-size: 13px; font-weight: 700; color: #1d4ed8; margin-bottom: 8px; }"
+        ".ai-body { font-size: 15px; line-height: 1.75; color: #18181b; white-space: pre-wrap; }"
         "</style>"
     ]
 
     if entry is not None:
-        tags_html = " ".join(f"<span class='tag'>{html.escape(t)}</span>" for t in entry.exam_tags[:5])
-        parts.append(f"<div><span class='head'>{html.escape(entry.headword or entry.query)}</span> {tags_html}</div>")
+        tags_html = "&nbsp;".join(f"<span class='tag'>&nbsp;{html.escape(t)}&nbsp;</span>" for t in entry.exam_tags[:5])
+        sep = "&nbsp;&nbsp;" if tags_html else ""
+        parts.append(f"<div><span class='head'>{html.escape(entry.headword or entry.query)}</span>{sep}{tags_html}</div>")
         phones = []
         if entry.us_phone:
             phones.append(f"美 /{html.escape(entry.us_phone)}/")
@@ -165,7 +180,7 @@ def render_dict_card_html(
 
         if entry.found:
             for sense in entry.senses:
-                pos_html = f"<span class='pos'>{html.escape(sense.pos)}</span>" if sense.pos else ""
+                pos_html = f"<span class='pos'>&nbsp;{html.escape(sense.pos)}&nbsp;</span>&nbsp;&nbsp;" if sense.pos else ""
                 parts.append(f"<div class='sense'>{pos_html}{html.escape(sense.meaning)}</div>")
             if entry.word_forms:
                 parts.append(f"<div class='wfs'>词形：{' · '.join(html.escape(w) for w in entry.word_forms)}</div>")
@@ -197,11 +212,12 @@ def render_dict_card_html(
 
 
 class DictPanel(QWidget):
-    """独立 Spotlight 查词浮窗：热键呼出聚焦、自动补全、词典卡片 + AI 一键深化。"""
+    """独立 Spotlight 查词浮窗：原生 DirectWrite 平滑渲染、有道词典为主 + AI 深化。"""
 
     def __init__(self, settings_manager):
         super().__init__(None)
         self.settings_manager = settings_manager
+        self._font_family = resolve_ui_font_family()
         self.dict_engine = YoudaoDictEngine()
         self.dict_engine.setParent(self)
         setProxy(self.dict_engine)
@@ -236,43 +252,37 @@ class DictPanel(QWidget):
 
     def _init_window(self):
         self.setWindowTitle("查词面板")
+        # 故意不使用 WA_TranslucentBackground 与 QGraphicsDropShadowEffect，避免在 Windows 上禁用 ClearType 导致中文字体发虚
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedWidth(_PANEL_WIDTH + 24)
+        self.setFixedWidth(_PANEL_WIDTH)
 
     def _init_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setContentsMargins(0, 0, 0, 0)
 
         self.card = QFrame(self)
         self.card.setObjectName("dictCard")
-        self.card.setStyleSheet(_CARD_STYLE)
-        shadow = QGraphicsDropShadowEffect(self.card)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(15, 23, 42, 48))
-        self.card.setGraphicsEffect(shadow)
+        self.card.setStyleSheet(_build_card_stylesheet())
         outer.addWidget(self.card)
 
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # 顶部搜索栏
-        top_widget = QWidget(self.card)
-        top_layout = QHBoxLayout(top_widget)
-        top_layout.setContentsMargins(12, 10, 12, 10)
+        self.top_widget = QWidget(self.card)
+        top_layout = QHBoxLayout(self.top_widget)
+        top_layout.setContentsMargins(14, 11, 14, 11)
         top_layout.setSpacing(8)
 
-        badge = QLabel("词典", top_widget)
+        badge = QLabel("词典", self.top_widget)
         badge.setObjectName("dictBadge")
         top_layout.addWidget(badge)
 
-        self.search_input = QLineEdit(top_widget)
+        self.search_input = QLineEdit(self.top_widget)
         self.search_input.setObjectName("dictInput")
         self.search_input.setPlaceholderText("输入单词、短语或中文…  Enter 查词 · Ctrl+Enter AI解析")
         self.search_input.setClearButtonEnabled(True)
@@ -280,27 +290,29 @@ class DictPanel(QWidget):
         self.search_input.installEventFilter(self)
         top_layout.addWidget(self.search_input, 1)
 
-        self.ai_btn = QPushButton("AI 深化", top_widget)
+        self.ai_btn = QPushButton("AI 深化", self.top_widget)
         self.ai_btn.setObjectName("dictAiBtn")
+        self.ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ai_btn.setToolTip("使用已配置的 OpenAI 兼容模型深化解析（Ctrl+Enter）")
         self.ai_btn.clicked.connect(lambda: self.request_ai_detail())
         top_layout.addWidget(self.ai_btn)
 
-        self.copy_btn = QPushButton("复制", top_widget)
+        self.copy_btn = QPushButton("复制", self.top_widget)
         self.copy_btn.setObjectName("dictActionBtn")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_btn.setToolTip("复制当前词典释义（Ctrl+Shift+C）")
         self.copy_btn.clicked.connect(self.copy_result)
         top_layout.addWidget(self.copy_btn)
 
-        self.pin_btn = QPushButton("固定", top_widget)
+        self.pin_btn = QPushButton("固定", self.top_widget)
         self.pin_btn.setObjectName("dictActionBtn")
+        self.pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pin_btn.setCheckable(True)
         self.pin_btn.setToolTip("固定浮窗，失焦时不自动收起")
         top_layout.addWidget(self.pin_btn)
 
-        layout.addWidget(top_widget)
+        layout.addWidget(self.top_widget)
 
-        # 自动补全建议列表
         self.suggest_list = QListWidget(self.card)
         self.suggest_list.setObjectName("dictSuggest")
         self.suggest_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -309,14 +321,16 @@ class DictPanel(QWidget):
         self.suggest_list.hide()
         layout.addWidget(self.suggest_list)
 
-        # 词典结果展示区
         self.result_view = QTextBrowser(self.card)
         self.result_view.setObjectName("dictResult")
         self.result_view.setOpenExternalLinks(False)
+        self.result_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        doc_font = make_ui_font(11)
+        self.result_view.setFont(doc_font)
+        self.result_view.document().setDefaultFont(doc_font)
         self.result_view.hide()
         layout.addWidget(self.result_view, 1)
 
-        # 底部状态条
         self.status_label = QLabel("Enter 查有道词典 · Ctrl+Enter 调用模型深化 · Esc 收起", self.card)
         self.status_label.setObjectName("dictStatus")
         layout.addWidget(self.status_label)
@@ -339,6 +353,7 @@ class DictPanel(QWidget):
             self.move(x, y)
 
         self.showNormal()
+        apply_windows_rounded_corners(self)
         self.raise_()
         self.activateWindow()
         self._sync_bounds_state(visible=True, active=True)
@@ -492,7 +507,7 @@ class DictPanel(QWidget):
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, word)
             self.suggest_list.addItem(item)
-        self.suggest_list.setFixedHeight(min(5, len(items)) * 34 + 10)
+        self.suggest_list.setFixedHeight(min(5, len(items)) * 38 + 12)
         self.suggest_list.show()
         self._update_panel_height()
 
@@ -520,6 +535,7 @@ class DictPanel(QWidget):
             dict_status=self._dict_status,
             ai_text=self._ai_text,
             ai_status=self._ai_status,
+            font_family=self._font_family,
         )
         self.result_view.setHtml(html_content)
         self.result_view.show()
@@ -529,17 +545,21 @@ class DictPanel(QWidget):
             bar.setValue(bar.maximum())
 
     def _update_panel_height(self):
-        height = 96
+        base_height = max(
+            88,
+            self.top_widget.sizeHint().height() + self.status_label.sizeHint().height() + 4,
+        )
+        height = base_height
         if self.suggest_list.isVisible():
             height += self.suggest_list.height()
         if self.result_view.isVisible():
             doc = self.result_view.document()
-            doc.setTextWidth(_PANEL_WIDTH - 34)
-            doc_height = int(doc.size().height()) + 28
-            view_height = max(120, min(420, doc_height))
+            doc.setTextWidth(_PANEL_WIDTH - 48)
+            doc_height = int(doc.size().height()) + 44
+            view_height = max(130, min(480, doc_height))
             self.result_view.setFixedHeight(view_height)
             height += view_height
-        self.setFixedHeight(min(600, height))
+        self.setFixedHeight(min(660, height))
 
     def dismiss(self):
         self._suggest_timer.stop()
@@ -673,7 +693,7 @@ class DictPanel(QWidget):
         self._sync_bounds_state()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 56:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 58:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 

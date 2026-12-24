@@ -22,30 +22,29 @@ class CustomButton(QPushButton):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         # 设置窗口透明属性
         self.setAttribute(Qt.WA_TranslucentBackground)  # 添加这行来设置窗口透明
-        # 设置按钮样式
         self.setStyleSheet(
             """
             QPushButton {
-                background-color: transparent;  /* 透明背景 */
-                border: none;  /* 无边框 */
-                border-radius: 20px;  /* 圆形按钮 */
+                background-color: rgba(255, 255, 255, 0.96);
+                border: 1px solid #d4d4d8;
+                border-radius: 18px;
             }
             QPushButton:hover {
-                background-color: rgba(224, 234, 252, 0.5);  /* 悬停时半透明背景 */
+                background-color: #eff6ff;
+                border-color: #93c5fd;
             }
             QPushButton:pressed {
-                background-color: rgba(212, 252, 121, 0.5);  /* 按下时半透明背景 */
+                background-color: #dbeafe;
+                border-color: #2563eb;
             }
             """
         )
 
-        # 设置按钮大小
-        self.setFixedSize(40, 40)  # 确保按钮是圆形
+        self.setFixedSize(36, 36)
         self.setCursor(Qt.PointingHandCursor)
 
-        # 设置按钮图标
         self.setIcon(QIcon(":/candy.ico"))
-        self.setIconSize(QSize(30, 30))
+        self.setIconSize(QSize(22, 22))
 
     def moveToMousePosition(self):
         pos = QCursor.pos()
