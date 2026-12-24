@@ -18,20 +18,20 @@ ARCHIVES = {
     "windows": (
         "online/qtsdkrepository/windows_x86/desktop/qt6_6120/qt6_6120_msvc2022_64",
         [
-            f"qt.qt6.6120.win64_msvc2022_64/{QT_VER_PREFIX}qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
-            f"qt.qt6.6120.win64_msvc2022_64/{QT_VER_PREFIX}qtsvg-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
-            f"qt.qt6.6120.win64_msvc2022_64/{QT_VER_PREFIX}qttools-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
-            f"qt.qt6.6120.addons.qtimageformats.win64_msvc2022_64/{QT_VER_PREFIX}qtimageformats-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
+            ("", f"qt.qt6.6120.win64_msvc2022_64/{QT_VER_PREFIX}qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"),
+            ("", f"qt.qt6.6120.win64_msvc2022_64/{QT_VER_PREFIX}qtsvg-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"),
+            ("", f"qt.qt6.6120.win64_msvc2022_64/{QT_VER_PREFIX}qttools-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"),
+            ("", f"qt.qt6.6120.addons.qtimageformats.win64_msvc2022_64/{QT_VER_PREFIX}qtimageformats-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"),
         ],
     ),
     "linux": (
         "online/qtsdkrepository/linux_x64/desktop/qt6_6120/qt6_6120",
         [
-            f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
-            f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
-            f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}qtwayland-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
-            f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}icu-linux-Rhel8.6-x86_64.7z",
-            f"qt.qt6.6120.addons.qtimageformats.linux_gcc_64/{QT_VER_PREFIX}qtimageformats-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
+            ("", f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"),
+            ("", f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"),
+            ("", f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}qtwayland-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"),
+            ("lib", f"qt.qt6.6120.linux_gcc_64/{QT_VER_PREFIX}icu-linux-Rhel8.6-x86_64.7z"),
+            ("", f"qt.qt6.6120.addons.qtimageformats.linux_gcc_64/{QT_VER_PREFIX}qtimageformats-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"),
         ],
     ),
 }
@@ -71,15 +71,17 @@ def main() -> int:
     mirror = args.mirror.rstrip("/")
 
     with tempfile.TemporaryDirectory() as tmp:
-        for rel in items:
+        for subdir, rel in items:
             url = f"{mirror}/{subpath}/{rel}"
             fname = rel.rsplit("/", 1)[-1]
             out_path = pathlib.Path(tmp) / fname
+            target_dir = dest / subdir if subdir else dest
+            target_dir.mkdir(parents=True, exist_ok=True)
             print(f"Downloading & verifying {fname} ...", flush=True)
             download_and_verify(url, out_path)
-            print(f"Extracting {fname} ({out_path.stat().st_size // 1048576} MB) ...", flush=True)
+            print(f"Extracting {fname} ({out_path.stat().st_size // 1048576} MB) -> {target_dir} ...", flush=True)
             with py7zr.SevenZipFile(out_path, "r") as zf:
-                zf.extractall(path=dest)
+                zf.extractall(path=target_dir)
             out_path.unlink(missing_ok=True)
 
     # Handle archives that extract nested 6.12.0/<arch>/... instead of flat bin/lib
@@ -100,6 +102,8 @@ def main() -> int:
     (dest / "bin" / "qt.conf").write_text("[Paths]\nPrefix=..\n", encoding="utf-8")
     if not cmake_cfg.is_file():
         raise RuntimeError(f"Expected {cmake_cfg} after extraction")
+    if args.platform == "linux" and not (dest / "lib" / "libicui18n.so.73").exists():
+        raise RuntimeError(f"Expected {dest / 'lib' / 'libicui18n.so.73'} after ICU extraction")
     print(f"Qt 6.12.0 ({args.platform}) ready at {dest}", flush=True)
     return 0
 
