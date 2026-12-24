@@ -68,6 +68,16 @@ int main(int argc, char *argv[]) {
                 "size": 15728640
             },
             {
+                "name": "not-powerful-translator-v3.3.0-linux-x86_64.AppImage",
+                "browser_download_url": "https://example.invalid/app.AppImage",
+                "size": 24000000
+            },
+            {
+                "name": "not-powerful-translator-v3.3.0-linux-x86_64.tar.gz",
+                "browser_download_url": "https://example.invalid/portable.tar.gz",
+                "size": 22000000
+            },
+            {
                 "name": "SHA256SUMS.txt",
                 "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
                 "size": 256
@@ -78,7 +88,12 @@ int main(int argc, char *argv[]) {
     CHECK(rel.version == "3.3.0", "parsed release version");
     CHECK(rel.installerAsset.name == "not-powerful-translator-v3.3.0-win64-setup.exe", "picked installer asset");
     CHECK(rel.portableAsset.name == "not-powerful-translator-v3.3.0-win64-portable.zip", "picked portable asset");
+    CHECK(rel.linuxAppImageAsset.name == "not-powerful-translator-v3.3.0-linux-x86_64.AppImage", "picked linux appimage");
+    CHECK(rel.linuxPortableAsset.name == "not-powerful-translator-v3.3.0-linux-x86_64.tar.gz", "picked linux tarball");
     CHECK(rel.checksumAsset.name == "SHA256SUMS.txt", "picked checksum asset");
+    CHECK(rel.preferredAssetForPlatform(true, false).name == rel.installerAsset.name, "win prefers setup.exe");
+    CHECK(rel.preferredAssetForPlatform(false, true).name == rel.linuxAppImageAsset.name, "linux AppImage prefers AppImage");
+    CHECK(rel.preferredAssetForPlatform(false, false).name == rel.linuxPortableAsset.name, "linux portable prefers tar.gz");
     CHECK(rel.hasDirectDownload(), "hasDirectDownload");
 
     const QByteArray fakeSums =

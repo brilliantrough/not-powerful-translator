@@ -29,10 +29,14 @@ struct ReleaseInfo {
     QString htmlUrl;
     ReleaseAssetInfo installerAsset;
     ReleaseAssetInfo portableAsset;
+    ReleaseAssetInfo linuxAppImageAsset;
+    ReleaseAssetInfo linuxPortableAsset;
     ReleaseAssetInfo checksumAsset;
 
+    ReleaseAssetInfo preferredAssetForPlatform(bool isWindows, bool runningAsAppImage) const;
+    ReleaseAssetInfo preferredAsset() const;
     bool hasDirectDownload() const {
-        return !installerAsset.downloadUrl.isEmpty() || !portableAsset.downloadUrl.isEmpty();
+        return !preferredAsset().downloadUrl.isEmpty();
     }
 };
 
@@ -93,7 +97,8 @@ private:
     void resetUiAfterFailure(const QString &message);
     void fetchChecksumThenDownload(const ReleaseAssetInfo &asset);
     void downloadAsset(const ReleaseAssetInfo &asset, const QString &expectedSha256);
-    void launchInPlaceUpdate(const QString &downloadedFilePath, bool isInstaller);
+    void launchInPlaceUpdate(const QString &downloadedFilePath, const QString &safeName);
+    void fallbackSaveToDownloads(const QString &downloadedFilePath, const QString &safeName, bool makeExecutable);
 
     ReleaseInfo info_;
     QNetworkAccessManager network_;

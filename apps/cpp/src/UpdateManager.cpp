@@ -10,6 +10,8 @@
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -47,6 +49,28 @@ QNetworkProxy currentAppProxy() {
 }
 
 } // namespace
+
+ReleaseAssetInfo ReleaseInfo::preferredAssetForPlatform(bool isWindows, bool runningAsAppImage) const {
+    if (isWindows) {
+        if (!installerAsset.downloadUrl.isEmpty())
+            return installerAsset;
+        return portableAsset;
+    }
+    if (runningAsAppImage && !linuxAppImageAsset.downloadUrl.isEmpty())
+        return linuxAppImageAsset;
+    if (!linuxPortableAsset.downloadUrl.isEmpty())
+        return linuxPortableAsset;
+    return linuxAppImageAsset;
+}
+
+ReleaseAssetInfo ReleaseInfo::preferredAsset() const {
+#ifdef Q_OS_WIN
+    return preferredAssetForPlatform(true, false);
+#else
+    const bool runningAsAppImage = !qEnvironmentVariable("APPIMAGE").trimmed().isEmpty();
+    return preferredAssetForPlatform(false, runningAsAppImage);
+#endif
+}
 
 UpdateManager::UpdateManager(QObject *parent) : QObject(parent), network_(this) {
     applyProxy();
@@ -148,6 +172,10 @@ ReleaseInfo UpdateManager::parseGitHubRelease(const QByteArray &jsonBytes) {
         } else if (low.endsWith(QStringLiteral(".zip"))
                    && (low.contains(QStringLiteral("win")) || low.contains(QStringLiteral("portable")))) {
             info.portableAsset = {safeName, downloadUrl.toString(), sz};
+        } else if (low.endsWith(QStringLiteral(".appimage"))) {
+            info.linuxAppImageAsset = {safeName, downloadUrl.toString(), sz};
+        } else if (low.endsWith(QStringLiteral(".tar.gz")) && low.contains(QStringLiteral("linux"))) {
+            info.linuxPortableAsset = {safeName, downloadUrl.toString(), sz};
         }
     }
     return info;
@@ -282,17 +310,16 @@ UpdateDialog::UpdateDialog(const ReleaseInfo &info, QWidget *parent)
     root->addWidget(notesView, 1);
 
     statusLabel_ = new QLabel(this);
+    statusLabel_->setWordWrap(true);
     statusLabel_->setStyleSheet(QStringLiteral("font-size: 12px; color: #52525b;"));
-    const ReleaseAssetInfo chosen = !info_.installerAsset.downloadUrl.isEmpty()
-        ? info_.installerAsset
-        : info_.portableAsset;
+    const ReleaseAssetInfo chosen = info_.preferredAsset();
     if (!chosen.name.isEmpty()) {
         const QString sz = formatSizeMb(chosen.sizeBytes);
         statusLabel_->setText(sz.isEmpty()
             ? tr("更新包：%1").arg(chosen.name)
             : tr("更新包：%1（%2）").arg(chosen.name, sz));
     } else {
-        statusLabel_->setText(tr("此 Release 未附带自动安装包，可前往 GitHub 发布页手动下载。"));
+        statusLabel_->setText(tr("此 Release 未附带当前平台的安装包，可前往 GitHub 发布页手动下载。"));
     }
     root->addWidget(statusLabel_);
 
@@ -388,18 +415,14 @@ void UpdateDialog::applyProxy() {
 }
 
 void UpdateDialog::startDownload() {
-#ifndef Q_OS_WIN
-    const QUrl url(info_.htmlUrl);
-    if (UpdateManager::isAllowedHttpsUrl(url, true))
-        QDesktopServices::openUrl(url);
-    close();
-    return;
-#else
-    const ReleaseAssetInfo asset = !info_.installerAsset.downloadUrl.isEmpty()
-        ? info_.installerAsset
-        : info_.portableAsset;
-    if (asset.downloadUrl.isEmpty() || UpdateManager::sanitizeAssetFileName(asset.name).isEmpty())
+    const ReleaseAssetInfo asset = info_.preferredAsset();
+    if (asset.downloadUrl.isEmpty() || UpdateManager::sanitizeAssetFileName(asset.name).isEmpty()) {
+        const QUrl url(info_.htmlUrl);
+        if (UpdateManager::isAllowedHttpsUrl(url, true))
+            QDesktopServices::openUrl(url);
+        close();
         return;
+    }
 
     applyProxy();
     updateBtn_->setEnabled(false);
@@ -414,7 +437,6 @@ void UpdateDialog::startDownload() {
     } else {
         downloadAsset(asset, {});
     }
-#endif
 }
 
 void UpdateDialog::cancelDownload() {
@@ -521,13 +543,45 @@ void UpdateDialog::downloadAsset(const ReleaseAssetInfo &asset, const QString &e
             return;
         }
 
-        const bool isInstaller = safeName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive);
-        launchInPlaceUpdate(targetPath, isInstaller);
+        launchInPlaceUpdate(targetPath, safeName);
     });
 }
 
-void UpdateDialog::launchInPlaceUpdate(const QString &downloadedFilePath, bool isInstaller) {
+void UpdateDialog::fallbackSaveToDownloads(const QString &downloadedFilePath, const QString &safeName, bool makeExecutable) {
+    QString downloadsDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (downloadsDir.isEmpty())
+        downloadsDir = QDir::homePath();
+    QDir().mkpath(downloadsDir);
+    const QString destPath = QDir(downloadsDir).filePath(safeName);
+
+    QFile src(downloadedFilePath);
+    if (!src.open(QIODevice::ReadOnly)) {
+        resetUiAfterFailure(tr("读取下载文件失败，请点击「打开发布页」手动下载。"));
+        return;
+    }
+    const QByteArray bytes = src.readAll();
+    src.close();
+
+    QSaveFile dst(destPath);
+    if (!dst.open(QIODevice::WriteOnly) || dst.write(bytes) != bytes.size() || !dst.commit()) {
+        resetUiAfterFailure(tr("无法保存到 %1，请检查目录权限。").arg(destPath));
+        return;
+    }
+    if (makeExecutable) {
+        QFile::setPermissions(
+            destPath,
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                | QFileDevice::ReadOther | QFileDevice::ExeOther);
+    }
+    QFile::remove(downloadedFilePath);
+    resetUiAfterFailure(tr("当前目录无写权限或非打包安装，已将新版保存到：%1").arg(destPath));
+    QDesktopServices::openUrl(QUrl::fromLocalFile(downloadsDir));
+}
+
+void UpdateDialog::launchInPlaceUpdate(const QString &downloadedFilePath, const QString &safeName) {
 #ifdef Q_OS_WIN
+    const bool isInstaller = safeName.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive);
     if (isInstaller) {
         statusLabel_->setText(tr("下载完成，正在启动安装程序原地升级…"));
         const QStringList args = {
@@ -601,8 +655,190 @@ void UpdateDialog::launchInPlaceUpdate(const QString &downloadedFilePath, bool i
     }
     emit installStartedAndShouldQuit();
     close();
+#elif defined(Q_OS_LINUX)
+    if (safeName.endsWith(QStringLiteral(".appimage"), Qt::CaseInsensitive)) {
+        const QString appImagePath = qEnvironmentVariable("APPIMAGE").trimmed();
+        const QFileInfo appImageInfo(appImagePath);
+        if (!appImagePath.isEmpty()
+            && appImageInfo.isAbsolute()
+            && appImageInfo.isFile()
+            && QFileInfo(appImageInfo.absolutePath()).isWritable()) {
+            QFile src(downloadedFilePath);
+            if (!src.open(QIODevice::ReadOnly)) {
+                resetUiAfterFailure(tr("无法读取已下载的 AppImage。"));
+                return;
+            }
+            const QByteArray bytes = src.readAll();
+            src.close();
+
+            // POSIX 上 QSaveFile 写同目录临时文件并在 commit() 时原子 rename 覆盖正在运行的 AppImage
+            QSaveFile dst(appImagePath);
+            if (!dst.open(QIODevice::WriteOnly) || dst.write(bytes) != bytes.size() || !dst.commit()) {
+                dst.cancelWriting();
+                fallbackSaveToDownloads(downloadedFilePath, safeName, true);
+                return;
+            }
+            QFile::setPermissions(
+                appImagePath,
+                QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                    | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                    | QFileDevice::ReadOther | QFileDevice::ExeOther);
+
+            const QString workDir = QFileInfo(downloadedFilePath).absolutePath();
+            QFile::remove(downloadedFilePath);
+
+            // 等旧进程退出落盘配置后，清除旧 AppImage 挂载环境变量再重启新版
+            const QString relaunchScript = QDir(workDir).filePath(QStringLiteral("relaunch_appimage.sh"));
+            static const char *kRelaunchSh =
+                "#!/bin/sh\n"
+                "set -eu\n"
+                "PID=\"$1\"; TARGET=\"$2\"; WORKDIR=\"$3\"\n"
+                "i=0\n"
+                "while [ \"$i\" -lt 60 ]; do\n"
+                "    kill -0 \"$PID\" 2>/dev/null || break\n"
+                "    sleep 0.25\n"
+                "    i=$((i + 1))\n"
+                "done\n"
+                "unset APPIMAGE APPDIR ARGV0 OWD LD_LIBRARY_PATH QT_PLUGIN_PATH\n"
+                "rm -rf \"$WORKDIR\"\n"
+                "exec \"$TARGET\"\n";
+
+            QSaveFile sf(relaunchScript);
+            if (!sf.open(QIODevice::WriteOnly) || sf.write(kRelaunchSh) <= 0 || !sf.commit()) {
+                resetUiAfterFailure(tr("已更新 AppImage，请手动重新启动：%1").arg(appImagePath));
+                return;
+            }
+            const QStringList args = {
+                relaunchScript,
+                QString::number(QCoreApplication::applicationPid()),
+                appImagePath,
+                workDir
+            };
+            if (!QProcess::startDetached(QStringLiteral("/bin/sh"), args)) {
+                resetUiAfterFailure(tr("已更新 AppImage，请手动重新启动：%1").arg(appImagePath));
+                return;
+            }
+            emit installStartedAndShouldQuit();
+            close();
+            return;
+        }
+        fallbackSaveToDownloads(downloadedFilePath, safeName, true);
+        return;
+    }
+
+    if (safeName.endsWith(QStringLiteral(".tar.gz"), Qt::CaseInsensitive)) {
+        // 判断是否从便携包目录启动（<root>/usr/bin/not-powerful-translator + <root>/not-powerful-translator.sh）
+        QDir binDir(QCoreApplication::applicationDirPath());
+        QString installRoot;
+        QString launchPath;
+        if (binDir.dirName() == QStringLiteral("bin")) {
+            QDir usrDir = binDir;
+            if (usrDir.cdUp() && usrDir.dirName() == QStringLiteral("usr")) {
+                QDir rootDir = usrDir;
+                if (rootDir.cdUp() && QFileInfo::exists(rootDir.filePath(QStringLiteral("not-powerful-translator.sh")))) {
+                    installRoot = rootDir.absolutePath();
+                    launchPath = rootDir.filePath(QStringLiteral("not-powerful-translator.sh"));
+                }
+            }
+        }
+        if (installRoot.isEmpty()
+            || !QFileInfo(installRoot).isWritable()
+            || !QFileInfo(binDir.absolutePath()).isWritable()) {
+            fallbackSaveToDownloads(downloadedFilePath, safeName, false);
+            return;
+        }
+
+        const QString workDir = QFileInfo(downloadedFilePath).absolutePath();
+        const QString stageDir = QDir(workDir).filePath(QStringLiteral("stage"));
+        if (!QDir().mkpath(stageDir)) {
+            fallbackSaveToDownloads(downloadedFilePath, safeName, false);
+            return;
+        }
+
+        const QStringList tarArgs = {
+            QStringLiteral("--no-same-owner"),
+            QStringLiteral("--no-same-permissions"),
+            QStringLiteral("-xzf"),
+            downloadedFilePath,
+            QStringLiteral("-C"),
+            stageDir
+        };
+        if (QProcess::execute(QStringLiteral("tar"), tarArgs) != 0) {
+            resetUiAfterFailure(tr("解压 Linux 更新包失败，请手动解压覆盖。"));
+            return;
+        }
+
+        const QFileInfoList entries = QDir(stageDir).entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries);
+        const QString srcRoot = (entries.size() == 1 && entries.first().isDir())
+            ? entries.first().absoluteFilePath()
+            : stageDir;
+        if (!QFileInfo::exists(QDir(srcRoot).filePath(QStringLiteral("usr/bin/not-powerful-translator")))) {
+            resetUiAfterFailure(tr("更新包目录结构异常，已中止原地覆盖。"));
+            return;
+        }
+
+        // 防 tar-slip / 符号链接越界：校验包内所有软链解析目标均位于 srcRoot 内
+        const QString canonicalRoot = QFileInfo(srcRoot).canonicalFilePath();
+        if (canonicalRoot.isEmpty()) {
+            resetUiAfterFailure(tr("无法校验更新包目录，已中止更新。"));
+            return;
+        }
+        const QString rootPrefix = canonicalRoot + '/';
+        QDirIterator it(srcRoot, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo fi = it.fileInfo();
+            if (fi.isSymLink()) {
+                const QString resolved = QFileInfo(fi.symLinkTarget()).canonicalFilePath();
+                if (resolved.isEmpty() || (resolved != canonicalRoot && !resolved.startsWith(rootPrefix))) {
+                    resetUiAfterFailure(tr("检测到异常符号链接，已中止更新。"));
+                    return;
+                }
+            }
+        }
+
+        const QString scriptPath = QDir(workDir).filePath(QStringLiteral("apply_update.sh"));
+        static const char *kUpdaterSh =
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "PID=\"$1\"; SRC=\"$2\"; DST=\"$3\"; LAUNCH=\"$4\"; WORKDIR=\"$5\"\n"
+            "i=0\n"
+            "while [ \"$i\" -lt 60 ]; do\n"
+            "    kill -0 \"$PID\" 2>/dev/null || break\n"
+            "    sleep 0.25\n"
+            "    i=$((i + 1))\n"
+            "done\n"
+            "cp -a --remove-destination \"$SRC\"/. \"$DST\"/\n"
+            "unset LD_LIBRARY_PATH QT_PLUGIN_PATH\n"
+            "rm -rf \"$WORKDIR\"\n"
+            "exec \"$LAUNCH\"\n";
+
+        QSaveFile sf(scriptPath);
+        if (!sf.open(QIODevice::WriteOnly) || sf.write(kUpdaterSh) <= 0 || !sf.commit()) {
+            fallbackSaveToDownloads(downloadedFilePath, safeName, false);
+            return;
+        }
+
+        const QStringList args = {
+            scriptPath,
+            QString::number(QCoreApplication::applicationPid()),
+            srcRoot,
+            installRoot,
+            launchPath,
+            workDir
+        };
+        if (!QProcess::startDetached(QStringLiteral("/bin/sh"), args)) {
+            fallbackSaveToDownloads(downloadedFilePath, safeName, false);
+            return;
+        }
+        emit installStartedAndShouldQuit();
+        close();
+        return;
+    }
+
+    fallbackSaveToDownloads(downloadedFilePath, safeName, false);
 #else
-    Q_UNUSED(downloadedFilePath);
-    Q_UNUSED(isInstaller);
+    fallbackSaveToDownloads(downloadedFilePath, safeName, false);
 #endif
 }
