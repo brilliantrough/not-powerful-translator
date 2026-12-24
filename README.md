@@ -1,107 +1,49 @@
-# 全能翻译
+# 不太全能的翻译
 
-> 本项目志在制作一个全能的翻译，现在由于功能不是很全，于是先把名字叫做不太全能的翻译。
+桌面阅读辅助工具：手动输入或划词翻译，支持置顶、极简窗口；Python 版另有截图 OCR 翻译。
 
-本项目完全由 `Python` + `Qt` 进行编写，至于为什么用 `Python`，这是因为作者只会 `Python` 不会 `Typescript` 等语言。
+一套产品设计，Python 与 C++ 分别实现。Windows 11 为主要使用平台，Linux 使用各语言的同一套源码；系统输入、选区和截图按平台适配。
 
-(v3.0.0) 已经进行大幅度更新，成功重构代码，减少大量依赖，程序压缩至 30MB 左右。
+| 应用 | 技术基线 | 当前功能 |
+| --- | --- | --- |
+| [Python](apps/python/README.md) | Python 3.13、PySide6 6.12、Widgets | Google、DeepL、百度、OpenAI-compatible；流式输出、划词、截图 OCR |
+| [C++](apps/cpp/README.md) | C++17、Qt 6.12、Widgets、CMake | Google、百度、OpenAI-compatible；流式输出、手动翻译、划词、极简模式、截图预览与保存；OCR 尚未接入 |
 
-目前支持 `Google DeepL Baidu OpenAI` 的翻译引擎。
+两版功能还未完全对齐。共用源码不等于共用安装包，Windows、Linux 须分别构建和验收；Wayland 的划词、热键和截图不能仅靠升级 Qt 保证可用。
 
-## 引擎介绍
+两版截图在 Windows/X11 采用逐屏冻结画面和单屏取区，在 Wayland/XWayland 使用系统 Screenshot Portal；取区界面由桌面后端提供。支持 Esc/右键取消，Qt 选区还支持方向键与 Enter，不做跨屏拖选。截图不再自动写入工作目录，图片由用户主动保存，既有截图资料保留。Windows 混合 DPI、HDR 与原生 Wayland 授权仍需实机验收。
 
-1. Google 翻译：需要科学上网，设置 Proxy，（默认引擎）
-2. Baidu 翻译：不需要科学上网，需要去[百度官网](https://fanyi-api.baidu.com/)获取相应的API。
-3. DeepL 翻译：也许需要科学上网
-4. OpenAI 翻译：需要 API key。
+两版 HTTP 与 OpenAI SSE 均使用 Qt Network 异步请求，不再依赖 requests 或 CPR/libcurl，也不再自行创建网络工作线程。新请求取消同方向的旧请求，关闭窗口时中止在途网络；输入监听和 Python OCR/图像处理仍保留后台执行。
 
-## 简单使用
+## 启动与构建
 
-如果运行 Python 工程需要先进行环境配置。另外可以直接运行使用 `pyinstaller` 打包好的可执行文件（30MB）
-
-直接在输入框中输入中/英文，**按下 Enter 键**进行翻译，可在输入框上方的输出框输出结果。要在输入框中按下回车可以使用 `Shift + Enter` 来代替。
-
-支持划词翻译，但考虑到基本都是英文文献或者网页翻译成中文，所以就只支持了英文翻译成中文的划词翻译。该功能可手动关闭。
-
-支持中文翻译结果直接复制到剪贴板中，该功能可手动关闭。
-
-可支持截图翻译，但对于多屏的支持不是很好，需要将翻译工具移动至相应屏幕截图
-
-## UI 介绍
-
-这个界面做的相对简洁，总共可以看到四个框，为左右结构，上面两个框对应左边中文输入，右边英文输出，下面两个框对应左边英文输入，右边中文输出。**默认只展示英文输入到中文输出的两个框**，可在下拉框中更改。
-
-### 按钮
-
-1. 提供了 `Google`，`DeepL` `Baidu` 和 `ChatGPT` 三个选项，在下拉框中选择即可
-2. 截图翻译按钮，点击即可进行截图翻译
-3. `Exit` 按钮则是对应退出程序。
-4. 可选框 `界面置顶` ，勾选即可将界面进行置顶
-5. 可选框 `启用划词`，默认勾选开启划词翻译
-6. `复制中文` 按钮，点击复制英文翻译的中文
-
-### 截图翻译功能
-
-+ 截图后需要等待翻译过程完成才可出现图片，默认出现的图片是截图得到的原图片，点击转换按钮即可转换原图和译图
-
-+ 截图翻译会在本地留存两张图片分别为原图和翻译后图像，为 `screenshot.png` 和 `screenshot_text.png` 
-
-+ 若翻译失败则会出现之前翻译的图像 ~~（既然都失败了，还看干嘛，重新截图呗）~~
-
-+ 点击关闭按钮即可关闭图像展示界面
-
-+ 截图翻译完后会在相应的输入输出框中得到原文和译文
-
-+ 目前截图翻译默认为英文翻译为中文 ~~（总不会有人还要中文翻译成英文吧，2333）~~
-
-### 菜单栏选项
-
-在 Operation 中设置了几个选项，分别为
-
-1. `Auto Copy EN`：可选选项，选中即可自动翻译中文翻译成英文的输出结果，无需人为去复制，默认选中
-2. `ChatGPT Stream`： 可选选项，使用 ChatGPT 引擎时是否采用流式输出，默认开启流式输出
-3. `Cancel Mouse Backstage`： 可选选项，选中意味着在后台（最小化）时关闭鼠标划词翻译，默认选中
-
-在 Settings 中设置了两个选项
-
-1. `Proxy`： 手动设置代理，默认使用 http 代理，输入时只需要输入 `地址:端口` 即可
-2. `Check Proxy`： 查看当前使用的代理，没有代理就是默认系统代理
-3. `Modify Baidu API`： 更改百度翻译的 API，需要输入 `APPID` 和 `Key`
-
-在 View 中设置了多个选项
-
-1. `Font`： 用于设置字体，可单独设置中文和英文输入/输出框的字体，注意：打开会有几秒钟的卡顿
-2. 其他选项： 暂无用处，保留选项
-
-## 使用细节
-
-使用过程中可执行程序会在当前目录下生成 `settings.json` 文件。用于记录和读取百度和 `OPENAI` 的 API 信息，以及代理信息。`settings.json` 中内容可自行更改，软件中也要相应接口进行更改
-
-### OPENAI 翻译
-
-在选择到 `OPENAI` 的翻译引擎时，如果 `settings.json` 中没有 `OEPNAI_API_KEY` 和 `OPENAI_API_BASE` 的记录，则会弹出窗口等待用户输入相关信息，输入完毕后点击 `Submit` 提交并将其记录在文件中。
-
-目前兼容了其他平台的 API，如 `closeai`，只需要按照官网上的内容在环境变量中设置相应的 `OPENAI_API_KEY` 和 `OPENAI_API_BASE` 即可。
-
-### 百度翻译
-
-在选择到 `Baidu` 的翻译引擎时，如果 `settings.json` 中没有 `BAIDU_APP_ID` 和 `BAIDU_KEY` 的记录，则会弹出窗口等待用户输入相关信息，输入完毕后点击 `Submit` 提交并将其记录在文件中。
-
-### 截图翻译
-
-Windows 下如果使用截图翻译功能，还需要配置 OCR 库，对应库下载链接在[这里](https://github.com/UB-Mannheim/tesseract/wiki)，需要将 tesseract-ocr 库安装好后到系统中添加到环境变量 `PATH` 中，默认为 `C:\Program Files\Tesseract-OCR`，随后便可进行截图翻译，截图翻译也支持四种类型的翻译。
-
-Linux 下只需要执行如下命令安装依赖即可
+所有命令从仓库根目录执行，详细依赖与 Windows 命令见各应用 README。
 
 ```bash
-sudo apt-get install tesseract-ocr libtesseract-dev
+# Python：先按应用说明建立 apps/python/.venv 并生成 UI/资源
+apps/python/.venv/bin/python apps/python/main.py
+
+# C++：将路径替换为本机 Qt 6.12 SDK
+cmake -S apps/cpp -B build/cpp -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.0/gcc_64"
+cmake --build build/cpp --parallel 4
+build/cpp/not-powerful-translator
 ```
 
+Python 保留当前工作目录中的 `settings.json`，因此从根目录启动可继续使用原配置。C++ Windows 配置仍位于 `%USERPROFILE%/AppData/Roaming/not powerful translator/settings.json`；Linux 位于 `${XDG_CONFIG_HOME:-~/.config}/not powerful translator/settings.json`。两版配置格式不同，不直接互换，目录重组不搬迁或覆盖旧配置。
 
-## 环境配置
+## 工程检查
 
-环境配置极其简单，直接 clone 本项目后运行如下命令，当然你最好是新建一个虚拟环境来完成这个操作，但考虑到本项目所依赖的包较少，直接在原来的 Python 环境中安装包对原 Python 环境并无影响。详细可到 `requirements.txt` 中去看。
+仓库根目录提供统一离线门禁 `scripts/check`：
 
 ```bash
-pip install -r requirements.txt
+scripts/check
 ```
+
+- 自定义静态边界与仓库卫生检查位于 `scripts/checks/`（`check_boundaries.py`、`check_repo_hygiene.py`），配合 `ruff` 覆盖依赖隔离、截图层解耦、跨平台头文件隔离与双版 OCR 目录同步。
+- 离线回归测试位于 `tests/checks/`（静态检查器正反例）与 `tests/python/`（OpenAI 地址规则、SSE 分帧、配置保留与预留 OCR 后端边界）。
+- `scripts/check` 同时在独立的 `build/check` 目录验证 C++ Release 编译（可通过 `QT_PREFIX` 覆盖默认 `$HOME/Qt/6.12.0/gcc_64`），末尾明确列报未覆盖的实机/在线跳过项。
+
+## 历史版本
+
+Python 源码原在 `main`，C++ 源码从 `cpp@352049c` 引入；原分支、标签及 Release 保留。`v3.0.0` 为历史 Python 发布，`v3.1.0` 为历史 C++ 发布，不代表后者已完整取代前者，也不是本次 Qt6 重构后的安装包。

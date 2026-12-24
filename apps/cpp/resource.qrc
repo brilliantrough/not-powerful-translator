@@ -1,0 +1,6 @@
+<!DOCTYPE RCC><RCC version="1.0">
+    <qresource>
+        <file alias="copy.svg">copy.svg</file>
+        <file alias="IDI_ICON1">candy.ico</file>
+    </qresource>
+</RCC>
