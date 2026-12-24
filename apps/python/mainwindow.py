@@ -62,6 +62,7 @@ from utils.settings import (
     ENGINE_TUPLE,
     Engine,
     GlobalConditionVariables,
+    MutableSharedSettings,
     RuntimeSettings,
     Settings,
     WindowSettings,
@@ -70,6 +71,7 @@ from utils.settings import (
 )
 from utils.sst import ScreenCaptureTool
 from widget.customButton import CustomButton
+from widget.dict_panel import DictPanel
 
 
 def check_ip(string: str = None) -> bool:
@@ -114,6 +116,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.engine = None
         self.reserve_flag: bool = False
         self.settings_manager = SettingsManager()
+        self.dict_panel = DictPanel(self.settings_manager)
         self.initSettings()
         self.initMenu()
         self.initVariables()
@@ -268,9 +271,27 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 self.inputEN.hide()
 
     def initSelectTextThread(self):
-        self.selectTextThread = SelectTextThread(self)
+        select_hotkey = self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q")
+        dict_hotkey = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D")
+        self.selectTextThread = SelectTextThread(
+            self,
+            select_hotkey=select_hotkey,
+            dict_hotkey=dict_hotkey,
+            suppress_check=self.dict_panel.should_suppress_mouse,
+        )
         self.selectTextThread.select_finished.connect(self.translateSelectedText)
+        self.selectTextThread.triggerDictHotkey.connect(self.summonDictPanel)
         self.selectTextThread.start()
+
+    def _is_pointer_in_dict_panel(self) -> bool:
+        pos = QCursor.pos()
+        return self.dict_panel.should_suppress_mouse(pos.x(), pos.y())
+
+    @Slot()
+    def summonDictPanel(self):
+        if self.closing or self.screenshot.busy:
+            return
+        self.dict_panel.summon()
 
     def endSelectTextThread(self):
         print("endSelectTextThread")
@@ -304,7 +325,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.en2zhTranslate()
 
     def translateSelectedText(self, text):
-        if self.closing or self.screenshot.busy:
+        if self.closing or self.screenshot.busy or self.dict_panel.isActiveWindow():
             return
         self.inputEN.setPlainText(text)
         self.en2zhTranslate()
@@ -463,6 +484,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 self.address,
                 self.port,
             )
+            self.dict_panel.apply_settings()
             # self.saveSettings()
             self.msgBox(
                 "设置代理", "代理成功设置为：http://" + proxy, QMessageBox.Information
@@ -634,6 +656,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.closing = True
         self.zh2en.cancel()
         self.en2zh.cancel()
+        self.dict_panel.shutdown()
         self.screenshot.shutdown()
         self.statusEN.setText("正在关闭...")
         self.statusZH.setText("正在关闭...")
@@ -649,6 +672,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         font = QFont()
         font.setFamily("SimSun")
         font.setPointSize(11)
+
+        dict_hotkey = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D") or "Alt+D"
+        self.open_dict_action = QAction(f"查单词面板 ({dict_hotkey})", self)
+        self.open_dict_action.setFont(font)
+        self.open_dict_action.setShortcut("Ctrl+Shift+D")
+        self.open_dict_action.triggered.connect(self.summonDictPanel)
+        settings_menu.addAction(self.open_dict_action)
 
         open_settings_action = QAction("打开统一设置菜单", self)
         open_settings_action.setFont(font)
@@ -765,6 +795,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             "service_settings", "BAIDU_KEY"
         )
         Settings.PROXY = self.settings_manager.get_setting("service_settings", "proxy")
+        self.dict_panel.apply_settings()
+        select_hotkey = self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q") or "Alt+Q"
+        dict_hotkey = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D") or "Alt+D"
+        if hasattr(self, "open_dict_action"):
+            self.open_dict_action.setText(f"查单词面板 ({dict_hotkey})")
+        if hasattr(self, "selectTextThread"):
+            self.selectTextThread.mouseListener.update_hotkeys(select_hotkey, dict_hotkey)
 
     def moveToMousePosition(self):
         """Move the window to the current mouse position and show it."""
@@ -814,13 +851,25 @@ class Translation(QObject):
 class SelectTextThread(QThread):
     select_finished = Signal(str)
     triggerHotkey = Signal()
+    triggerDictHotkey = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        select_hotkey: str = "Alt+Q",
+        dict_hotkey: str = "Alt+D",
+        suppress_check=None,
+    ):
         super(SelectTextThread, self).__init__(parent)
         self.parent = parent
-        self.mouseListener = MouseListener()
+        self.mouseListener = MouseListener(
+            select_hotkey=select_hotkey,
+            dict_hotkey=dict_hotkey,
+            suppress_check=suppress_check,
+        )
         self.mouseListener.selectText.connect(self.selectTextFinished)
         self.mouseListener.triggerHotkey.connect(self.moveToMousePosition)
+        self.mouseListener.triggerDictHotkey.connect(self.triggerDictHotkey.emit)
         self.mouseListener.popButton.connect(self.moveToMousePositionByMouse)
         self.mouseListener.clickAutoHide.connect(self.parent.autoHideEvent)
 
@@ -840,7 +889,11 @@ class SelectTextThread(QThread):
                 self.parent.moveToMousePosition()
 
     def moveToMousePositionByMouse(self):
-        if self.parent.closing or self.parent.screenshot.busy:
+        if self.parent.closing or self.parent.screenshot.busy or self.parent._is_pointer_in_dict_panel():
+            MutableSharedSettings.POP_BUTTON = False
+            set_MOUSE_LISTEN_KEEP_GOING(False)
+            with GlobalConditionVariables.CV_BUTTON_KEY_LISTEN:
+                GlobalConditionVariables.CV_BUTTON_KEY_LISTEN.notify_all()
             return
         self.parent.customButton.moveToMousePosition()
 

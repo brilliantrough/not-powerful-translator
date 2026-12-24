@@ -13,18 +13,29 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "apps" / "python"))
 
-from PySide6.QtCore import QCoreApplication  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QKeyEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from menu.settings_manager import SettingsManager  # noqa: E402
+from utils.dict_engine import (  # noqa: E402
+    DictEntry,
+    DictSense,
+    format_entry_plain_text,
+    parse_hotkey_to_pynput,
+    parse_youdao_response,
+    parse_youdao_suggest,
+)
 from utils.sst.OCR.backends import BACKENDS, recognize_text  # noqa: E402
 from utils.trans_engine.chatgpt_trans import ChatGPT  # noqa: E402
 from utils.trans_engine.network import SSEDecoder  # noqa: E402
+from widget.dict_panel import DictPanel, render_dict_card_html  # noqa: E402
 
 
 class SettingsAndUrlContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._app = QCoreApplication.instance() or QCoreApplication([])
+        cls._app = QApplication.instance() or QApplication([])
 
     def test_openai_base_url_precedence_and_no_auto_v1(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -87,6 +98,164 @@ class OcrBackendContractTests(unittest.TestCase):
                     recognize_text("nonexistent.png", backend=backend_id)
         with self.assertRaises(ValueError):
             recognize_text("nonexistent.png", backend="nonexistent_backend")
+
+
+class DictEngineAndPanelContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_parse_youdao_english_chinese_and_miss(self) -> None:
+        en_payload = {
+            "ec": {
+                "exam_type": ["TOEFL", "GRE"],
+                "word": {
+                    "return-phrase": "ephemeral",
+                    "usphone": "ɪˈfemərəl",
+                    "ukphone": "ɪˈfemərəl",
+                    "trs": [{"pos": "adj.", "tran": "短暂的"}],
+                    "wfs": [{"wf": {"name": "比较级", "value": "more ephemeral"}}],
+                },
+            },
+            "blng_sents_part": {
+                "sentence-pair": [
+                    {"sentence": "<b>Ephemeral</b> joy.", "sentence-translation": "短暂的快乐。"}
+                ]
+            },
+        }
+        entry = parse_youdao_response("ephemeral", en_payload)
+        self.assertTrue(entry.found)
+        self.assertEqual(entry.headword, "ephemeral")
+        self.assertEqual(entry.us_phone, "ɪˈfemərəl")
+        self.assertEqual(entry.exam_tags, ("TOEFL", "GRE"))
+        self.assertEqual(entry.senses, (DictSense("adj.", "短暂的"),))
+        self.assertEqual(entry.word_forms, ("比较级: more ephemeral",))
+        self.assertEqual(entry.examples[0].en, "Ephemeral joy.")
+
+        zh_payload = {
+            "ce": {
+                "word": {
+                    "return-phrase": "苹果",
+                    "trs": [{"#text": "apple", "#tran": "苹果；苹果树"}, {"#text": "malus"}],
+                }
+            }
+        }
+        zh_entry = parse_youdao_response("苹果", zh_payload)
+        self.assertTrue(zh_entry.found)
+        self.assertEqual(zh_entry.senses[0], DictSense("apple", "苹果；苹果树"))
+        self.assertEqual(zh_entry.senses[1], DictSense("", "malus"))
+
+        miss = parse_youdao_response("xyznotaword", {"input": "xyznotaword", "meta": {}})
+        self.assertFalse(miss.found)
+
+        # 畸形/null 嵌套字段不应抛 AttributeError/TypeError
+        malformed = {
+            "ec": None,
+            "ce": {"word": None},
+            "phrs": {"phrs": [None, {"phr": {"headword": {"l": None}, "trs": [{"tr": {"l": None}}]}}]},
+            "blng_sents_part": {"sentence-pair": None},
+            "web_trans": {"web-translation": [{"trans": None}]},
+        }
+        self.assertFalse(parse_youdao_response("broken", malformed).found)
+        self.assertEqual(parse_youdao_suggest({"data": None}), [])
+
+        suggest = parse_youdao_suggest(
+            {"data": {"entries": [{"entry": "ephemeral", "explain": "adj. 短暂的"}]}}
+        )
+        self.assertEqual(suggest, [("ephemeral", "adj. 短暂的")])
+
+    def test_parse_hotkey_and_html_escaping(self) -> None:
+        self.assertEqual(parse_hotkey_to_pynput("Alt+D"), "<alt>+d")
+        self.assertEqual(parse_hotkey_to_pynput("Ctrl+Shift+Space"), "<ctrl>+<shift>+<space>")
+        self.assertEqual(parse_hotkey_to_pynput("Alt+Ctrl+D"), parse_hotkey_to_pynput("Ctrl+Alt+D"))
+        self.assertEqual(parse_hotkey_to_pynput("D", default="<alt>+d"), "<alt>+d")
+
+        entry = DictEntry(
+            query="<script>",
+            headword="<script>",
+            senses=(DictSense("n.", "<b>test</b>"),),
+            found=True,
+        )
+        rendered = render_dict_card_html(entry)
+        self.assertNotIn("<script>", rendered)
+        self.assertIn("&lt;script&gt;", rendered)
+        self.assertIn("<script>", format_entry_plain_text(entry))
+
+    def test_dict_panel_offscreen_summon_race_and_esc_dismiss(self) -> None:
+        class _FakeReq:
+            def __init__(self):
+                self.canceled = False
+
+            def cancel(self):
+                self.canceled = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            mgr = SettingsManager(str(cfg))
+            panel = DictPanel(mgr)
+            try:
+                panel.summon()
+                self.assertTrue(panel.isVisible())
+                # 手动 AI 解析必须取消在途有道查询，防止晚到结果覆盖
+                stale_lookup = _FakeReq()
+                panel._lookup_request = stale_lookup
+                panel.search_input.setText("beta")
+                panel.request_ai_detail()
+                self.assertTrue(stale_lookup.canceled)
+                self.assertIsNone(panel._lookup_request)
+
+                # 模拟收到有道未收录且未配有效密钥时的提示渲染
+                miss = DictEntry(query="foo", headword="foo", found=False)
+                req = _FakeReq()
+                panel._lookup_request = req
+                panel._ai_text = ""
+                panel._on_lookup_finished(req, miss, "未收录")
+                self.assertTrue(panel.result_view.isVisible())
+                self.assertIn("OPENAI_API_KEY", panel.status_label.text())
+
+                # 复制后立刻关闭不应留悬空定时器
+                panel.copy_result()
+                self.assertTrue(panel._copy_reset_timer.isActive())
+
+                # 模拟在途状态被 Esc 取消时清除“正在查询”文案
+                pending = _FakeReq()
+                panel._lookup_request = pending
+                panel._dict_status = "正在查询有道词典…"
+                esc = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+                panel.eventFilter(panel.search_input, esc)
+                self.assertFalse(panel.isVisible())
+                self.assertTrue(pending.canceled)
+                self.assertEqual(panel._dict_status, "已取消")
+                self.assertFalse(panel.should_suppress_mouse(0, 0))
+            finally:
+                panel.shutdown()
+                self.assertFalse(panel._copy_reset_timer.isActive())
+
+    def test_mouse_listener_ignores_dismiss_click_without_stale_drag(self) -> None:
+        import mouse_listen
+        from pynput import mouse
+        from utils.settings import GlobalConditionVariables, RuntimeSettings
+
+        panel_open = True
+        listener = mouse_listen.MouseListener.__new__(mouse_listen.MouseListener)
+        listener._left_press_active = False
+        listener._suppress_check = lambda _x, _y: panel_open
+
+        orig_listen = RuntimeSettings.USE_MOUSE_LISTEN
+        orig_select = RuntimeSettings.USE_SELECT_TEXT
+        RuntimeSettings.USE_MOUSE_LISTEN = True
+        RuntimeSettings.USE_SELECT_TEXT = True
+        mouse_listen.t = 0.0  # 故意设置陈旧时间戳
+        try:
+            with mock.patch.object(GlobalConditionVariables.CV_MOUSE_LISTEN, "notify_all") as notify:
+                # 按下时浮窗仍处于激活态 -> 抑制；随后浮窗隐藏，抬起不应误判为长按拖拽
+                listener.on_click(10, 10, mouse.Button.left, True)
+                panel_open = False
+                listener.on_click(10, 10, mouse.Button.left, False)
+                notify.assert_not_called()
+        finally:
+            RuntimeSettings.USE_MOUSE_LISTEN = orig_listen
+            RuntimeSettings.USE_SELECT_TEXT = orig_select
 
 
 if __name__ == "__main__":

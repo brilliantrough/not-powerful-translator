@@ -21,6 +21,7 @@ class SettingsManager:
                 "save": "Ctrl+S",
                 "open": "Ctrl+O",
                 "hotkey": "Alt+Q",
+                "dict_hotkey": "Alt+D",
             },
             "general_settings": {
                 "language": "English",

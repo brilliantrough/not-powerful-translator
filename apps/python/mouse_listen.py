@@ -20,6 +20,7 @@ from pyperclip import copy, paste
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QCursor
 
+from utils.dict_engine import parse_hotkey_to_pynput
 from utils.mycls import Log
 from utils.settings import (
     GlobalConditionVariables,
@@ -41,13 +42,19 @@ class MouseListener(QThread):
     selectText = Signal(str)
     popButton = Signal()
     triggerHotkey = Signal()
+    triggerDictHotkey = Signal()
     clickOutsideButton = Signal(int, int)  # New signal
     clickAutoHide = Signal(int, int)
 
-    def __init__(self):
+    def __init__(self, select_hotkey: str = "Alt+Q", dict_hotkey: str = "Alt+D", suppress_check=None):
         super(MouseListener, self).__init__()
         self.listener = mouse.Listener(on_click=self.on_click)
-        self.keyboard_listener = GlobalHotKeys({"<alt>+q": self.triggerHotkey.emit})
+        self._hotkey_lock = threading.Lock()
+        self._keyboard_started = False
+        self._left_press_active = False
+        self._suppress_check = suppress_check
+        self._select_hotkey, self._dict_hotkey = self._resolve_hotkeys(select_hotkey, dict_hotkey)
+        self.keyboard_listener = self._build_hotkey_listener()
         self.running: bool = True
         self.stop: bool = False
         self.log = Log("log.txt")
@@ -78,7 +85,10 @@ class MouseListener(QThread):
         * if the translation failed up to 3 times, the translation will be skipped
         """
         self.listener.start()  # start the mouse listener
-        self.keyboard_listener.start()  # start the keyboard listener
+        with self._hotkey_lock:
+            if self.keyboard_listener is not None and not self._keyboard_started and not self.stop:
+                self.keyboard_listener.start()  # start the keyboard listener
+                self._keyboard_started = True
         self.last_selected_text = (
             "" if sys.platform == "win32" else os.popen("xsel").read()
         )
@@ -235,6 +245,52 @@ class MouseListener(QThread):
             except Exception:
                 pass
 
+    @staticmethod
+    def _resolve_hotkeys(select_hotkey: str, dict_hotkey: str) -> tuple[str, str]:
+        select_key = parse_hotkey_to_pynput(select_hotkey, "<alt>+q")
+        dict_key = parse_hotkey_to_pynput(dict_hotkey, "<alt>+d")
+        if dict_key == select_key:
+            dict_key = "<ctrl>+<alt>+d" if select_key == "<alt>+d" else "<alt>+d"
+        return select_key, dict_key
+
+    def _build_hotkey_listener(self):
+        mapping = {
+            self._select_hotkey: self.triggerHotkey.emit,
+            self._dict_hotkey: self.triggerDictHotkey.emit,
+        }
+        try:
+            return GlobalHotKeys(mapping)
+        except Exception:
+            self._select_hotkey, self._dict_hotkey = "<alt>+q", "<alt>+d"
+            try:
+                return GlobalHotKeys(
+                    {"<alt>+q": self.triggerHotkey.emit, "<alt>+d": self.triggerDictHotkey.emit}
+                )
+            except Exception:
+                return None
+
+    def update_hotkeys(self, select_hotkey: str, dict_hotkey: str):
+        new_select, new_dict = self._resolve_hotkeys(select_hotkey, dict_hotkey)
+        with self._hotkey_lock:
+            if new_select == self._select_hotkey and new_dict == self._dict_hotkey:
+                return
+            self._select_hotkey, self._dict_hotkey = new_select, new_dict
+            old = self.keyboard_listener
+            was_started = self._keyboard_started
+            self._keyboard_started = False
+            if old is not None and old.running:
+                old.stop()
+                try:
+                    join_thread = threading.Thread(target=old.join, daemon=True)
+                    join_thread.start()
+                    join_thread.join(timeout=0.3)
+                except Exception:
+                    pass
+            self.keyboard_listener = self._build_hotkey_listener()
+            if was_started and not self.stop and self.keyboard_listener is not None:
+                self.keyboard_listener.start()
+                self._keyboard_started = True
+
     def pause(self):
         """pause the mouse listener"""
         RuntimeSettings.USE_SELECT_TEXT = False
@@ -274,10 +330,13 @@ class MouseListener(QThread):
         print("mouseListener quit 2")
 
         # Stop the keyboard listener
-        if self.keyboard_listener is not None and self.keyboard_listener.running:
-            self.keyboard_listener.stop()
+        with self._hotkey_lock:
+            kb = self.keyboard_listener
+            self._keyboard_started = False
+        if kb is not None and kb.running:
+            kb.stop()
             try:
-                join_thread = threading.Thread(target=self.keyboard_listener.join)
+                join_thread = threading.Thread(target=kb.join)
                 join_thread.daemon = True
                 join_thread.start()
                 join_thread.join(timeout=0.5)
@@ -299,8 +358,19 @@ class MouseListener(QThread):
         """
         global t
         if not RuntimeSettings.USE_MOUSE_LISTEN or not RuntimeSettings.USE_SELECT_TEXT:
+            self._left_press_active = False
             return
+        suppressed = False
+        if self._suppress_check is not None:
+            try:
+                suppressed = bool(self._suppress_check(x, y))
+            except Exception:
+                suppressed = False
         if pressed and button == mouse.Button.left:
+            if suppressed:
+                self._left_press_active = False
+                return
+            self._left_press_active = True
             t = time.time()
             if MutableSharedSettings.POP_BUTTON:
                 self.clickOutsideButton.emit(QCursor.pos().x(), QCursor.pos().y())
@@ -311,6 +381,11 @@ class MouseListener(QThread):
             if RuntimeSettings.AUTO_HIDE:
                 self.clickAutoHide.emit(QCursor.pos().x(), QCursor.pos().y())
         elif not pressed and button == mouse.Button.left:
+            if not self._left_press_active:
+                return
+            self._left_press_active = False
+            if suppressed:
+                return
             time_margin = time.time() - t
             if time_margin > TIME_TO_WAIT:
                 with GlobalConditionVariables.CV_MOUSE_LISTEN:

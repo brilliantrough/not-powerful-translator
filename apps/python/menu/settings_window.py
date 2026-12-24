@@ -136,10 +136,10 @@ class SettingsPanel(QWidget):
         open_layout.addWidget(self.open_shortcut)
 
         hotkey_layout = QHBoxLayout()
-        hotkey_label = QLabel("热键:", font=QFont("SimSun", 18))
+        hotkey_label = QLabel("划词热键:", font=QFont("SimSun", 18))
         self.hotkey_shortcut = QLineEdit()
-        hotkey_value = self.settings_manager.get_setting("shortcut_settings", "hotkey")
-        self.hotkey_shortcut.setText(hotkey_value)
+        hotkey_value = self.settings_manager.get_setting("shortcut_settings", "hotkey", "Alt+Q")
+        self.hotkey_shortcut.setText(hotkey_value or "Alt+Q")
         self.hotkey_shortcut.editingFinished.connect(
             lambda: self.update_setting(
                 "shortcut_settings", "hotkey", self.hotkey_shortcut.text()
@@ -148,9 +148,23 @@ class SettingsPanel(QWidget):
         hotkey_layout.addWidget(hotkey_label)
         hotkey_layout.addWidget(self.hotkey_shortcut)
 
+        dict_hotkey_layout = QHBoxLayout()
+        dict_hotkey_label = QLabel("查词面板热键:", font=QFont("SimSun", 18))
+        self.dict_hotkey_shortcut = QLineEdit()
+        dict_hotkey_value = self.settings_manager.get_setting("shortcut_settings", "dict_hotkey", "Alt+D")
+        self.dict_hotkey_shortcut.setText(dict_hotkey_value or "Alt+D")
+        self.dict_hotkey_shortcut.editingFinished.connect(
+            lambda: self.update_setting(
+                "shortcut_settings", "dict_hotkey", self.dict_hotkey_shortcut.text()
+            )
+        )
+        dict_hotkey_layout.addWidget(dict_hotkey_label)
+        dict_hotkey_layout.addWidget(self.dict_hotkey_shortcut)
+
         layout.addLayout(save_layout)
         layout.addLayout(open_layout)
         layout.addLayout(hotkey_layout)
+        layout.addLayout(dict_hotkey_layout)
         layout.addStretch()
         widget.setLayout(layout)
         widget.setFont(QFont("SimSun", 18))
