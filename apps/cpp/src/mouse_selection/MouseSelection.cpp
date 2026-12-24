@@ -4,13 +4,12 @@
 
 #include "mouse_selection/MouseSelection.h"
 #include <Windows.h>
+#include <iostream>
 
 MouseSelection::MouseSelection(QObject *parent) : QObject(parent) {
-    a = 5;
-    b = 10;
     num_of_selected_text = 0;
     if_mouse_select = true;
-    last_selected_text = "";
+    last_selected_text.clear();
     first_text_in_clipboard = GetClipboardText();
     end_flag = false;
     mouse_hook_thread = new std::thread(&MouseSelection::mouseHookThreadFunc, this);
@@ -18,79 +17,69 @@ MouseSelection::MouseSelection(QObject *parent) : QObject(parent) {
 
 MouseSelection::~MouseSelection() {
     end_flag = true;
-    mouse_hook_thread->join();
-    delete mouse_hook_thread;
-}
-
-void MouseSelection::test() {
-    std::cout << "hello world this is in the mouse selector" << std::endl;
-}
-
-void MouseSelection::CheckMouseClick(){
-    if((GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
-        std::cout << "left button is pressed" << std::endl;
-    }
-    else {
-        std::cout << "left button is not pressed" << std::endl;
+    if (mouse_hook_thread) {
+        if (mouse_hook_thread->joinable())
+            mouse_hook_thread->join();
+        delete mouse_hook_thread;
+        mouse_hook_thread = nullptr;
     }
 }
+
+void MouseSelection::setSuppressCheck(SuppressCallback callback) {
+    std::lock_guard<std::mutex> lock(suppressMutex_);
+    suppressCheck_ = std::move(callback);
+}
+
+bool MouseSelection::shouldSuppress(int x, int y) const {
+    SuppressCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(suppressMutex_);
+        cb = suppressCheck_;
+    }
+    return cb ? cb(x, y) : false;
+}
+
+void MouseSelection::test() {}
+
+void MouseSelection::CheckMouseClick() {}
 
 void MouseSelection::SendCtrlIns() {
     if (!if_mouse_select)
         return;
     INPUT inputs[2] = {};
-    // Set up inputs for Ctrl+ins
-    // Press Ctrl
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_CONTROL;
-    // Press insert
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = VK_INSERT;
     SendInput(ARRAYSIZE(inputs), inputs, sizeof(INPUT));
     Sleep(100);
-    // Release insert
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = VK_CONTROL;
     inputs[0].ki.dwFlags = KEYEVENTF_KEYUP;
-    // Release Ctrl
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = VK_INSERT;
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(ARRAYSIZE(inputs), inputs, sizeof(INPUT));
-
 }
 
 void MouseSelection::SendCtrlC() {
     INPUT inputs[2] = {};
-    // Set up inputs for Ctrl+C
-    // Press Ctrl
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_CONTROL;
-    // Press C
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = 'C';
     SendInput(ARRAYSIZE(inputs), inputs, sizeof(INPUT));
     Sleep(100);
-    // Release C
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = VK_CONTROL;
     inputs[0].ki.dwFlags = KEYEVENTF_KEYUP;
-    // Release Ctrl
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = 'C';
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(ARRAYSIZE(inputs), inputs, sizeof(INPUT));
-
 }
 
 std::string MouseSelection::GetClipboardText() {
-    if (!OpenClipboard(nullptr)) return "";
+    if (!OpenClipboard(nullptr))
+        return "";
     std::string utf8Text;
     HANDLE hData = GetClipboardData(CF_UNICODETEXT);
     if (hData != nullptr) {
-        const auto* text = static_cast<const wchar_t*>(GlobalLock(hData));
-        if (text != nullptr) {
-            utf8Text = QString::fromWCharArray(text).toStdString();
+        const auto *textPtr = static_cast<const wchar_t *>(GlobalLock(hData));
+        if (textPtr != nullptr) {
+            utf8Text = QString::fromWCharArray(textPtr).toStdString();
             GlobalUnlock(hData);
         }
     }
@@ -100,62 +89,61 @@ std::string MouseSelection::GetClipboardText() {
 
 void MouseSelection::mouseHookThreadFunc() {
     bool lFlagMouseDown = false;
-    // listen the mouse, if it is clicked, then send ctrl+c to copy the text
-    while (true) {
-        if (end_flag) {
-            std::cout << "the thread is going to end" << std::endl;
-            break;
-        }
-        if((GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
-            if (!lFlagMouseDown)
-            lFlagMouseDown = true;
-        }
-        else if (lFlagMouseDown) {
+    bool suppressedPress = false;
+    while (!end_flag) {
+        if ((GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            if (!lFlagMouseDown) {
+                lFlagMouseDown = true;
+                POINT pt{};
+                GetCursorPos(&pt);
+                suppressedPress = shouldSuppress(pt.x, pt.y);
+            }
+        } else if (lFlagMouseDown) {
+            lFlagMouseDown = false;
+            POINT pt{};
+            GetCursorPos(&pt);
+            if (!if_mouse_select || suppressedPress || shouldSuppress(pt.x, pt.y)) {
+                suppressedPress = false;
+                Sleep(100);
+                continue;
+            }
             SendCtrlIns();
             Sleep(100);
             if (!if_mouse_select)
                 continue;
             current_selected_text = GetClipboardText();
-            if (checkIfClipboardChanged()){
-//                std::cout << "copied text: " << current_selected_text << std::endl;
+            if (checkIfClipboardChanged()) {
                 emit passSelectedText(QString::fromStdString(current_selected_text));
-            }
-            else {
+            } else {
                 SendCtrlC();
                 Sleep(100);
                 if (!if_mouse_select)
                     continue;
                 current_selected_text = GetClipboardText();
-                if (checkIfClipboardChanged()){
+                if (checkIfClipboardChanged()) {
                     emit passSelectedText(QString::fromStdString(current_selected_text));
                 }
             }
-            lFlagMouseDown = false;
         }
-        Sleep(400);
+        Sleep(250);
     }
-    std::cout << "the thread done" << std::endl;
-
 }
 
 bool MouseSelection::checkIfClipboardChanged() {
-    if (num_of_selected_text == 0 && current_selected_text == first_text_in_clipboard) {
+    if (num_of_selected_text == 0 && current_selected_text == first_text_in_clipboard)
         return false;
-    }
-    if (current_selected_text == "") {
+    if (current_selected_text.empty())
         return false;
-    }
     if (current_selected_text != last_selected_text) {
         last_selected_text = current_selected_text;
         num_of_selected_text++;
         return true;
-    } else {
-        return false;
     }
+    return false;
 }
 
-void MouseSelection::setIfMouseSelect(bool if_mouse_select) {
-    this->if_mouse_select = if_mouse_select;
+void MouseSelection::setIfMouseSelect(bool enabled) {
+    if_mouse_select = enabled;
 }
 
 bool MouseSelection::isAvailable() const {

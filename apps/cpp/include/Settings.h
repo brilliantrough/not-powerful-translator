@@ -4,15 +4,20 @@
 
 #ifndef NOT_POWERFUL_TRANSLATOR_SETTINGS_H
 #define NOT_POWERFUL_TRANSLATOR_SETTINGS_H
+
+#include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <filesystem>
+#include <string>
+#include <utility>
 #include "nlohmann/json.hpp"
+
 #define SET_PROXY_FLAG(x) Settings::PROXY_FLAG = x;
 #define SET_PROXY_ADDRESS(x) Settings::PROXY_ADDRESS = x;
 #define SET_PROXY_PORT(x) Settings::PROXY_PORT = x;
 #define SET_OPENAI_BASE_URL(x) Settings::OPENAI_BASE_URL = x;
 #define SET_OPENAI_API_KEY(x) Settings::OPENAI_API_KEY = x;
+#define SET_OPENAI_MODEL(x) Settings::OPENAI_MODEL = x;
 #define SET_BAIDU_APPID(x) Settings::BAIDU_APPID = x;
 #define SET_BAIDU_KEY(x) Settings::BAIDU_KEY = x;
 #define SET_ON_TOP_FLAG(x) Settings::ON_TOP_FLAG = x;
@@ -26,6 +31,7 @@
 #define _PROXY_PORT Settings::PROXY_PORT
 #define _OPENAI_BASE_URL Settings::OPENAI_BASE_URL
 #define _OPENAI_API_KEY Settings::OPENAI_API_KEY
+#define _OPENAI_MODEL Settings::OPENAI_MODEL
 #define _BAIDU_APPID Settings::BAIDU_APPID
 #define _BAIDU_KEY Settings::BAIDU_KEY
 #define _ON_TOP_FLAG Settings::ON_TOP_FLAG
@@ -41,13 +47,10 @@
 #define CHECK_OPENAI_API Settings::check_openai_api
 #define CHECK_BAIDU_API Settings::check_baidu_api
 
-
-
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
-class Settings { ;
-
+class Settings {
 public:
     static json data;
 
@@ -55,6 +58,7 @@ public:
     static int PROXY_PORT;
     static std::string OPENAI_BASE_URL;
     static std::string OPENAI_API_KEY;
+    static std::string OPENAI_MODEL;
     static std::string BAIDU_APPID;
     static std::string BAIDU_KEY;
     static bool first_flag;
@@ -64,24 +68,26 @@ public:
     static std::pair<int, int> SIZE;
     static std::string PREFFERED_ENGINE;
     static bool HIDE_INPUT_FLAG;
+    static bool USE_SELECT_TEXT;
+    static bool AUTO_COPY_EN;
+    static bool STREAM_OUTPUT;
+    static int FONT_SIZE;
+    static std::string DICT_HOTKEY;
+    static bool AUTO_CHECK_UPDATE;
+    static std::string SKIPPED_UPDATE_VERSION;
     static std::string OCR_BACKEND;
     static std::string OCR_ENHANCEMENT_BACKEND;
     static std::string SETTINGS_FILE;
 
-    Settings() {}
+    Settings() = default;
+    ~Settings() = default;
 
     static void read_settings();
-
     static void write_settings();
-
     static bool save_settings(const json &settings);
-
     static bool check_openai_api();
-
     static bool check_baidu_api();
-
-    ~Settings() {}
+    static std::string resolve_openai_base_url();
 };
 
-
-#endif //NOT_POWERFUL_TRANSLATOR_SETTINGS_H
+#endif // NOT_POWERFUL_TRANSLATOR_SETTINGS_H

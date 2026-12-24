@@ -4,14 +4,15 @@
 
 #ifndef NOT_POWERFUL_TRANSLATOR_CUSTOMTEXTBROWSER_H
 #define NOT_POWERFUL_TRANSLATOR_CUSTOMTEXTBROWSER_H
-#include <QTextBrowser>
+
 #include <QPushButton>
 #include <QScrollBar>
+#include <QTextBrowser>
 
 class CustomTextBrowser : public QTextBrowser {
-Q_OBJECT
+    Q_OBJECT
 public:
-    explicit CustomTextBrowser(QWidget *parent = nullptr);
+    explicit CustomTextBrowser(QWidget *parent = nullptr, bool showFloatingCopy = true);
 
 protected:
     void enterEvent(QEnterEvent *event) override;
@@ -23,7 +24,8 @@ private slots:
     void copyText();
 
 private:
-    QPushButton *copyButton;
+    bool showFloatingCopy_ = true;
+    QPushButton *copyButton = nullptr;
 };
 
-#endif //NOT_POWERFUL_TRANSLATOR_CUSTOMTEXTBROWSER_H
+#endif // NOT_POWERFUL_TRANSLATOR_CUSTOMTEXTBROWSER_H

@@ -1,16 +1,19 @@
 #include <QApplication>
-#include <QPushButton>
-#include <QResource>
 #include <QNetworkProxyFactory>
+
+#include "UiTheme.h"
+#include "Version.h"
 #include "mainwindow.h"
 
-class MainWindow;
-
 int main(int argc, char *argv[]) {
-//    system("chcp 65001");
-    QApplication a(argc, argv);
+    UiTheme::configureHighDpi();
+    QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("Not Powerful Translator"));
+    app.setApplicationVersion(QStringLiteral(NPT_VERSION_STR));
+    UiTheme::applyAppTheme(app);
     QNetworkProxyFactory::setUseSystemConfiguration(true);
-	MainWindow w;
-	w.show();
-	return QApplication::exec();
+
+    MainWindow window;
+    window.show();
+    return app.exec();
 }

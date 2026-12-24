@@ -4,21 +4,20 @@
 
 #ifndef NOT_POWERFUL_TRANSLATOR_OPENAIENGINE_H
 #define NOT_POWERFUL_TRANSLATOR_OPENAIENGINE_H
+
 #include "TransEngine/BasicEngine.h"
-class OpenAIEngine: public BasicEngine{
+
+class OpenAIEngine : public BasicEngine {
 public:
     OpenAIEngine();
-
     ~OpenAIEngine() override;
 
     std::string key;
+    std::string model;
 
-public:
     TranslationReply *translate(const QString &text, const QString &src, const QString &dst, bool stream = false) override;
-
+    TranslationReply *chatWithPrompt(const QString &systemPrompt, const QString &userText, bool stream = true);
     void setAPI() override;
-
-
 };
 
-#endif //NOT_POWERFUL_TRANSLATOR_OPENAIENGINE_H
+#endif // NOT_POWERFUL_TRANSLATOR_OPENAIENGINE_H

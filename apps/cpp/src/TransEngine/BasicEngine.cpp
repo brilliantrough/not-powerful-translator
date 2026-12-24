@@ -28,6 +28,8 @@ void BasicEngine::setProxy(const std::string &address, int port, bool unset) {
         proxy_address = address;
         proxy_port = port;
     }
+    SET_PROXY_ADDRESS(proxy_address);
+    SET_PROXY_PORT(proxy_port);
 }
 TranslationReply *BasicEngine::en2zh(const QString &text, bool stream) {
 	return translate(text, "en", "zh", stream);

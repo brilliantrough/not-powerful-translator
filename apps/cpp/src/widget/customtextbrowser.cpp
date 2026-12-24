@@ -3,41 +3,48 @@
 //
 #include "customtextbrowser.h"
 
-CustomTextBrowser::CustomTextBrowser(QWidget *parent) : QTextBrowser(parent) {
-    setStyleSheet("QScrollBar:vertical { width: 15px; }");
+#include <QEnterEvent>
+#include <algorithm>
+
+CustomTextBrowser::CustomTextBrowser(QWidget *parent, bool showFloatingCopy)
+    : QTextBrowser(parent), showFloatingCopy_(showFloatingCopy) {
     copyButton = new QPushButton(this);
-    copyButton->setStyleSheet("QPushButton {"
-                              "image: url(:/copy.svg);"
-                              "}"
-                              "QPushButton:hover {"
-                              "background-color: rgb(115,210,22);"
-                              "}");
-    copyButton->setFixedSize(QSize(25, 25));
+    copyButton->setFixedSize(28, 28);
+    copyButton->setToolTip(tr("复制译文"));
+    copyButton->setCursor(Qt::PointingHandCursor);
+    copyButton->setStyleSheet(QStringLiteral(R"QSS(
+        QPushButton {
+            image: url(:/copy.svg);
+            background-color: rgba(255, 255, 255, 0.92);
+            border: 1px solid #e4e4e7;
+            border-radius: 6px;
+            padding: 4px;
+        }
+        QPushButton:hover {
+            background-color: #f4f4f5;
+            border-color: #cbd5e1;
+        }
+        QPushButton:pressed {
+            background-color: #e4e4e7;
+            border-color: #a1a1aa;
+        }
+    )QSS"));
     connect(copyButton, &QPushButton::clicked, this, &CustomTextBrowser::copyText);
-    copyButton->hide(); // Initially hide the button
-//    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    copyButton->hide();
 }
 
 void CustomTextBrowser::adjustCopyButtonPosition() {
-    int margin = 5; // Margin from the edge
-    int buttonXPosition;
-
-    QScrollBar *vScrollBar = this->verticalScrollBar();
-    if (vScrollBar->isVisible()) {
-        // If the vertical scroll bar is visible, position the button taking into account the scroll bar's width
-        buttonXPosition = this->width() - copyButton->width() - vScrollBar->width() - margin;
-    } else {
-        // If the vertical scroll bar is not visible, position the button at the edge
-        buttonXPosition = this->width() - copyButton->width() - margin;
-    }
-
-    // Adjust the button's position. Assuming the button's Y position is fixed or determined elsewhere
-    copyButton->move(buttonXPosition, copyButton->y());
+    const int scrollbarWidth = verticalScrollBar()->isVisible() ? 10 : 0;
+    const int x = std::max(0, width() - copyButton->width() - scrollbarWidth - 8);
+    copyButton->move(x, 8);
 }
+
 void CustomTextBrowser::enterEvent(QEnterEvent *event) {
     QTextBrowser::enterEvent(event);
-    adjustCopyButtonPosition();
-    copyButton->show();
+    if (showFloatingCopy_) {
+        adjustCopyButtonPosition();
+        copyButton->show();
+    }
 }
 
 void CustomTextBrowser::leaveEvent(QEvent *event) {

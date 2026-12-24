@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(not-powerful-translator LANGUAGES CXX)
+project(not-powerful-translator VERSION 3.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,8 +21,15 @@ if(NOT nlohmann_json_FOUND)
     FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
-add_executable(not-powerful-translator WIN32
-    main.cpp mainwindow.cpp mainwindow.h mainwindow.ui resource.qrc
+set(NPT_CORE_SOURCES
+    mainwindow.cpp mainwindow.h resource.qrc
+    include/Version.h
+    include/UiTheme.h src/UiTheme.cpp
+    include/DictEngine.h src/DictEngine.cpp
+    include/DictPanel.h src/DictPanel.cpp
+    include/SettingsWindow.h src/SettingsWindow.cpp
+    include/UpdateManager.h src/UpdateManager.cpp
+    include/GlobalHotkey.h src/GlobalHotkey.cpp
     include/Settings.h include/Settings.cpp
     include/widget/customtextbrowser.h src/widget/customtextbrowser.cpp
     include/mouse_selection/MouseSelection.h
@@ -35,6 +42,11 @@ add_executable(not-powerful-translator WIN32
     src/TransEngine/BaiduEngine.cpp
     src/TransEngine/md5.cpp
 )
+
+add_executable(not-powerful-translator WIN32
+    main.cpp
+    ${NPT_CORE_SOURCES}
+)
 target_include_directories(not-powerful-translator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} include include/widget)
 target_link_libraries(not-powerful-translator PRIVATE
     Qt6::Widgets Qt6::Svg Qt6::Network nlohmann_json::nlohmann_json Threads::Threads
@@ -43,10 +55,10 @@ target_link_libraries(not-powerful-translator PRIVATE
 if(WIN32)
     enable_language(RC)
     target_sources(not-powerful-translator PRIVATE
-        src/mouse_selection/MouseSelection.cpp resource.rc
+        src/mouse_selection/MouseSelection.cpp resource.rc app.manifest
     )
     target_compile_definitions(not-powerful-translator PRIVATE NOMINMAX)
-    target_link_libraries(not-powerful-translator PRIVATE user32)
+    target_link_libraries(not-powerful-translator PRIVATE user32 dwmapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.12 REQUIRED COMPONENTS DBus)
     target_link_libraries(not-powerful-translator PRIVATE Qt6::DBus)
@@ -57,4 +69,30 @@ endif()
 
 if(MSVC)
     target_compile_options(not-powerful-translator PRIVATE /utf-8)
+endif()
+
+option(NPT_BUILD_TESTS "Build C++ offline contract tests" ON)
+if(NPT_BUILD_TESTS)
+    add_executable(npt_cpp_tests
+        tests/test_cpp_contracts.cpp
+        include/Version.h
+        include/UiTheme.h src/UiTheme.cpp
+        include/DictEngine.h src/DictEngine.cpp
+        include/UpdateManager.h src/UpdateManager.cpp
+        include/Settings.h include/Settings.cpp
+        src/TransEngine/BasicEngine.cpp
+        include/TransEngine/TranslationReply.h src/TransEngine/TranslationReply.cpp
+        include/Ocr/OcrBackend.h src/Ocr/OcrBackend.cpp
+    )
+    target_include_directories(npt_cpp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} include)
+    target_link_libraries(npt_cpp_tests PRIVATE
+        Qt6::Widgets Qt6::Svg Qt6::Network nlohmann_json::nlohmann_json Threads::Threads
+    )
+    if(WIN32)
+        target_compile_definitions(npt_cpp_tests PRIVATE NOMINMAX)
+        target_link_libraries(npt_cpp_tests PRIVATE user32 dwmapi)
+    endif()
+    if(MSVC)
+        target_compile_options(npt_cpp_tests PRIVATE /utf-8)
+    endif()
 endif()

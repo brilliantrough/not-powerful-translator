@@ -24,12 +24,12 @@ public:
 
     TranslationReply *translate(const QString &text, const QString &src, const QString &dst, bool stream = false) override;
 
+    void setAPI() override;
+
 private:
     std::string appid, appkey;
 
     int random_int(int min, int max);
-
-    void setAPI() override;
 };
 
 #endif //NOT_POWERFUL_TRANSLATOR_BAIDUENGINE_H

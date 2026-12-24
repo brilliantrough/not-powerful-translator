@@ -1,0 +1,12 @@
+#ifndef NOT_POWERFUL_TRANSLATOR_VERSION_H
+#define NOT_POWERFUL_TRANSLATOR_VERSION_H
+
+#define NPT_VERSION_MAJOR 3
+#define NPT_VERSION_MINOR 2
+#define NPT_VERSION_PATCH 0
+#define NPT_VERSION_STR "3.2.0"
+
+#define NPT_GITHUB_OWNER "brilliantrough"
+#define NPT_GITHUB_REPO "not-powerful-translator"
+
+#endif // NOT_POWERFUL_TRANSLATOR_VERSION_H

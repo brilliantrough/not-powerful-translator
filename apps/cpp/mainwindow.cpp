@@ -2,147 +2,847 @@
 // Created by pzy123 on 1/6/2024.
 //
 
-// You may need to build the project (run Qt uic code generator) to get "ui_Mainwindow.h" resolved 你好
-
 #include "mainwindow.h"
-#include "ui_mainwindow.h"
-#include <QString>
-#include <QDebug>
-#include <QIcon>
-#include <QCloseEvent>
-#include <QKeyEvent>
-#include <QVBoxLayout>
-#include <QLineEdit>
-#include <QDialog>
-#include <QFileDialog>
-#include <QScrollArea>
-#include <QScreen>
-#include <QSaveFile>
-#include <QApplication>
-#include <QDialogButtonBox>
+
 #include "Ocr/OcrBackend.h"
+#include "UiTheme.h"
+#include "Version.h"
 
-MainWindow::MainWindow(QWidget *parent) :
-		QMainWindow(parent), ui(new Ui::MainWindow) {
-	ui->setupUi(this);
-    initVariable();
-    initSignalSlot();
-    initEvent();
-    initSettings();
-    initWindows();
-    initTest();
+#include <QAction>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFontDialog>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QSaveFile>
+#include <QScreen>
+#include <QScrollArea>
+#include <QShowEvent>
+#include <QStyle>
+#include <QTextBlockFormat>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <algorithm>
+
+// ============================================================================
+// TranslatePairCard
+// ============================================================================
+
+QString TranslatePairCard::classifyStatusState(const QString &status) {
+    const QString text = status.trimmed();
+    if (text.isEmpty() || text == QStringLiteral("就绪"))
+        return QStringLiteral("idle");
+    if (text.contains(QStringLiteral("正在")) || text.contains(QStringLiteral("翻译中")) || text.contains(QStringLiteral("截图"))) {
+        if (text.contains(QStringLiteral("完成")))
+            return QStringLiteral("ok");
+        if (text.contains(QStringLiteral("取消")))
+            return QStringLiteral("idle");
+        return QStringLiteral("busy");
+    }
+    if (text.contains(QStringLiteral("失败"))
+        || text.contains(QStringLiteral("错误"))
+        || text.contains(QStringLiteral("超时"))
+        || text.contains(QStringLiteral("未配置"))
+        || text.contains(QStringLiteral("异常"))
+        || text.contains(QStringLiteral("error"), Qt::CaseInsensitive)) {
+        return QStringLiteral("error");
+    }
+    if (text.contains(QStringLiteral("完成")) || text.contains(QStringLiteral("成功")) || text.contains(QStringLiteral("已复制")))
+        return QStringLiteral("ok");
+    return QStringLiteral("idle");
 }
 
-MainWindow::~MainWindow() {
-    closing = true;
-    screenshot->cancel(false);
-    cancelTranslations();
-    delete mouse_listener;
-    delete cursorEN;
-    delete cursorZH;
-    delete ui;
+TranslatePairCard::TranslatePairCard(
+    const QString &sourceTitle,
+    const QString &targetTitle,
+    const QString &inputPlaceholder,
+    const QString &outputPlaceholder,
+    std::function<void()> onTranslate,
+    std::function<void()> onCopy,
+    std::function<void()> onExitMinimal,
+    QWidget *parent)
+    : QFrame(parent) {
+    setObjectName(QStringLiteral("translateCard"));
+    copyResetTimer_.setSingleShot(true);
+    connect(&copyResetTimer_, &QTimer::timeout, this, [this] {
+        copyBtn->setText(tr("复制"));
+        copyBtn->setProperty("copied", false);
+        copyBtn->style()->unpolish(copyBtn);
+        copyBtn->style()->polish(copyBtn);
+    });
+
+    auto *root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    // ---- 左侧原文栏 ----
+    sourcePane = new QWidget(this);
+    sourcePane->setObjectName(QStringLiteral("sourcePane"));
+    auto *srcLayout = new QVBoxLayout(sourcePane);
+    srcLayout->setContentsMargins(0, 0, 0, 0);
+    srcLayout->setSpacing(0);
+
+    auto *srcHeader = new QWidget(sourcePane);
+    srcHeader->setFixedHeight(40);
+    auto *srcHl = new QHBoxLayout(srcHeader);
+    srcHl->setContentsMargins(16, 6, 12, 6);
+    srcHl->setSpacing(6);
+
+    auto *srcLabel = new QLabel(sourceTitle, srcHeader);
+    srcLabel->setObjectName(QStringLiteral("paneLangLabel"));
+    srcHl->addWidget(srcLabel);
+    srcHl->addStretch();
+
+    clearBtn = new QPushButton(tr("清空"), srcHeader);
+    clearBtn->setObjectName(QStringLiteral("ghostMiniBtn"));
+    clearBtn->setCursor(Qt::PointingHandCursor);
+    connect(clearBtn, &QPushButton::clicked, this, [this] {
+        inputEdit->clear();
+        inputEdit->setFocus();
+    });
+    srcHl->addWidget(clearBtn);
+
+    translateBtn = new QPushButton(tr("翻译"), srcHeader);
+    translateBtn->setObjectName(QStringLiteral("translateActionBtn"));
+    translateBtn->setCursor(Qt::PointingHandCursor);
+    translateBtn->setToolTip(tr("立即翻译 (Enter)"));
+    connect(translateBtn, &QPushButton::clicked, this, [cb = std::move(onTranslate)] {
+        if (cb)
+            cb();
+    });
+    srcHl->addWidget(translateBtn);
+
+    auto *srcDivider = new QFrame(sourcePane);
+    srcDivider->setObjectName(QStringLiteral("paneHeaderDivider"));
+    srcDivider->setFixedHeight(1);
+
+    inputEdit = new QPlainTextEdit(sourcePane);
+    inputEdit->setObjectName(QStringLiteral("cardInput"));
+    inputEdit->setPlaceholderText(inputPlaceholder);
+    connect(inputEdit, &QPlainTextEdit::textChanged, this, [this] {
+        charCountLabel->setText(tr("%1 字符").arg(inputEdit->toPlainText().size()));
+    });
+
+    sourceFooter = new QWidget(sourcePane);
+    sourceFooter->setFixedHeight(30);
+    auto *srcFl = new QHBoxLayout(sourceFooter);
+    srcFl->setContentsMargins(16, 0, 14, 6);
+    srcFl->setSpacing(8);
+    charCountLabel = new QLabel(tr("0 字符"), sourceFooter);
+    charCountLabel->setObjectName(QStringLiteral("paneMetaHint"));
+    srcFl->addWidget(charCountLabel);
+    srcFl->addStretch();
+    auto *enterHint = new QLabel(tr("Enter 翻译 · Shift+Enter 换行"), sourceFooter);
+    enterHint->setObjectName(QStringLiteral("paneMetaHint"));
+    srcFl->addWidget(enterHint);
+
+    srcLayout->addWidget(srcHeader);
+    srcLayout->addWidget(srcDivider);
+    srcLayout->addWidget(inputEdit, 1);
+    srcLayout->addWidget(sourceFooter);
+
+    // ---- 中间细分隔线 ----
+    paneDivider = new QFrame(this);
+    paneDivider->setObjectName(QStringLiteral("paneDivider"));
+    paneDivider->setFixedWidth(1);
+
+    // ---- 右侧译文栏 ----
+    targetPane = new QWidget(this);
+    targetPane->setObjectName(QStringLiteral("targetPane"));
+    auto *tgtLayout = new QVBoxLayout(targetPane);
+    tgtLayout->setContentsMargins(0, 0, 0, 0);
+    tgtLayout->setSpacing(0);
+
+    auto *tgtHeader = new QWidget(targetPane);
+    tgtHeader->setFixedHeight(40);
+    auto *tgtHl = new QHBoxLayout(tgtHeader);
+    tgtHl->setContentsMargins(16, 6, 12, 6);
+    tgtHl->setSpacing(8);
+
+    auto *tgtLabel = new QLabel(targetTitle, tgtHeader);
+    tgtLabel->setObjectName(QStringLiteral("paneLangLabel"));
+    tgtHl->addWidget(tgtLabel);
+
+    engineBadge = new QLabel(QStringLiteral("Google"), tgtHeader);
+    engineBadge->setObjectName(QStringLiteral("engineBadge"));
+    tgtHl->addWidget(engineBadge);
+    tgtHl->addStretch();
+
+    exitMinimalBtn = new QPushButton(tr("退出极简"), tgtHeader);
+    exitMinimalBtn->setObjectName(QStringLiteral("ghostMiniBtn"));
+    exitMinimalBtn->setCursor(Qt::PointingHandCursor);
+    connect(exitMinimalBtn, &QPushButton::clicked, this, [cb = std::move(onExitMinimal)] {
+        if (cb)
+            cb();
+    });
+    exitMinimalBtn->hide();
+    tgtHl->addWidget(exitMinimalBtn);
+
+    copyBtn = new QPushButton(tr("复制"), tgtHeader);
+    copyBtn->setObjectName(QStringLiteral("ghostMiniBtn"));
+    copyBtn->setIcon(QIcon(QStringLiteral(":/icon-copy.svg")));
+    copyBtn->setIconSize(QSize(14, 14));
+    copyBtn->setCursor(Qt::PointingHandCursor);
+    copyBtn->setToolTip(tr("复制译文"));
+    connect(copyBtn, &QPushButton::clicked, this, [this, cb = std::move(onCopy)] {
+        if (outputView->toPlainText().isEmpty())
+            return;
+        if (cb)
+            cb();
+        copyBtn->setText(tr("已复制"));
+        copyBtn->setProperty("copied", true);
+        copyBtn->style()->unpolish(copyBtn);
+        copyBtn->style()->polish(copyBtn);
+        copyResetTimer_.start(1200);
+    });
+    tgtHl->addWidget(copyBtn);
+
+    auto *tgtDivider = new QFrame(targetPane);
+    tgtDivider->setObjectName(QStringLiteral("paneHeaderDivider"));
+    tgtDivider->setFixedHeight(1);
+
+    outputView = new CustomTextBrowser(targetPane, false);
+    outputView->setObjectName(QStringLiteral("cardOutput"));
+    outputView->setPlaceholderText(outputPlaceholder);
+
+    targetFooter = new QWidget(targetPane);
+    targetFooter->setFixedHeight(30);
+    auto *tgtFl = new QHBoxLayout(targetFooter);
+    tgtFl->setContentsMargins(16, 0, 14, 6);
+    tgtFl->setSpacing(8);
+    statusLabel = new QLabel(tr("就绪"), targetFooter);
+    statusLabel->setObjectName(QStringLiteral("statusLabel"));
+    statusLabel->setProperty("state", QStringLiteral("idle"));
+    tgtFl->addWidget(statusLabel);
+    tgtFl->addStretch();
+    hotkeyHint = new QLabel(tr("Alt+D 查词"), targetFooter);
+    hotkeyHint->setObjectName(QStringLiteral("paneMetaHint"));
+    tgtFl->addWidget(hotkeyHint);
+
+    tgtLayout->addWidget(tgtHeader);
+    tgtLayout->addWidget(tgtDivider);
+    tgtLayout->addWidget(outputView, 1);
+    tgtLayout->addWidget(targetFooter);
+
+    root->addWidget(sourcePane, 1);
+    root->addWidget(paneDivider);
+    root->addWidget(targetPane, 1);
 }
 
-void MainWindow::closeEvent(QCloseEvent *event) {
-    SET_SIZE(this->width(), this->height());
-    SET_PROXY_FLAG(BasicEngine::proxy_flag);
-    SET_PROXY_ADDRESS(BasicEngine::proxy_address);
-    SET_PROXY_PORT(BasicEngine::proxy_port);
-    // Call your custom function
-    WRITE_SETTINGS();
-
-    // Optionally, prompt the user before closing
-    auto reply = QMessageBox::question(this, tr("Confirm Close"),
-                                       tr("Are you sure you want to quit?"),
-                                       QMessageBox::Yes | QMessageBox::No);
-
-    if (reply == QMessageBox::Yes) {
-        closing = true;
-        screenshot->cancel(false);
-        cancelTranslations();
-        event->accept(); // Accept the close event
-        QApplication::quit();
-    } else {
-        event->ignore(); // Ignore the close event
+void TranslatePairCard::setStatus(const QString &text) {
+    const QString label = text.trimmed().isEmpty() ? tr("就绪") : text.trimmed();
+    statusLabel->setText(label);
+    const QString state = classifyStatusState(label);
+    if (statusLabel->property("state").toString() != state) {
+        statusLabel->setProperty("state", state);
+        statusLabel->style()->unpolish(statusLabel);
+        statusLabel->style()->polish(statusLabel);
     }
 }
 
-void MainWindow::on_exitBtn_clicked() {
-	this->close();
+void TranslatePairCard::setInputHidden(bool hidden) {
+    sourcePane->setVisible(!hidden);
+    paneDivider->setVisible(!hidden);
+    if (targetPane->property("fullWidth").toBool() != hidden) {
+        targetPane->setProperty("fullWidth", hidden);
+        targetPane->style()->unpolish(targetPane);
+        targetPane->style()->polish(targetPane);
+    }
 }
 
-void MainWindow::screenshotTranslate(){
-    if (closing || screenshot->isActive())
-        return;
-    ui->statusEN->setText(tr("正在截图，Esc 或右键取消…"));
-    mouse_listener->setIfMouseSelect(false);
-    screenshot->start(this);
+void TranslatePairCard::setMinimalist(bool enabled) {
+    sourceFooter->setVisible(!enabled);
+    targetFooter->setVisible(!enabled);
+    exitMinimalBtn->setVisible(enabled);
+}
+
+// ============================================================================
+// MainWindow
+// ============================================================================
+
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
+    READ_SETTINGS();
+    buildModernUi();
+    initVariables();
+    initMenu();
+    initSignalSlot();
+    initWindows();
+    initializing_ = false;
+
+    if (Settings::AUTO_CHECK_UPDATE) {
+        QTimer::singleShot(2500, this, [this] {
+            if (!closing_ && updateManager_)
+                updateManager_->checkForUpdates(true);
+        });
+    }
+}
+
+MainWindow::~MainWindow() {
+    closing_ = true;
+    if (dictHotkey_)
+        dictHotkey_->unregister();
+    // 必须先停止并回收后台划词线程，再销毁 dictPanel_，防止后台线程回调悬空指针
+    if (mouseListener_) {
+        mouseListener_->setSuppressCheck({});
+        delete mouseListener_;
+        mouseListener_ = nullptr;
+    }
+    if (dictPanel_) {
+        dictPanel_->shutdown();
+        delete dictPanel_;
+        dictPanel_ = nullptr;
+    }
+    if (screenshot_)
+        screenshot_->cancel(false);
+    if (updateManager_)
+        updateManager_->cancelAll();
+    cancelTranslations();
+    delete cursorEN_;
+    delete cursorZH_;
+}
+
+void MainWindow::buildModernUi() {
+    setWindowTitle(QStringLiteral("Not Powerful Translator"));
+    setWindowIcon(QIcon(QStringLiteral(":/IDI_ICON1")));
+    setMinimumSize(620, 360);
+    resize(840, 480);
+
+    auto *rootWidget = new QWidget(this);
+    rootWidget->setObjectName(QStringLiteral("appCanvas"));
+    auto *rootLayout = new QVBoxLayout(rootWidget);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    // ---- 单行现代顶栏 ----
+    appHeader_ = new QFrame(rootWidget);
+    appHeader_->setObjectName(QStringLiteral("appHeader"));
+    appHeader_->setFixedHeight(50);
+    auto *headerLayout = new QHBoxLayout(appHeader_);
+    headerLayout->setContentsMargins(16, 8, 16, 8);
+    headerLayout->setSpacing(8);
+
+    auto *modeSegment = new QFrame(appHeader_);
+    modeSegment->setObjectName(QStringLiteral("modeSegment"));
+    auto *segLayout = new QHBoxLayout(modeSegment);
+    segLayout->setContentsMargins(3, 3, 3, 3);
+    segLayout->setSpacing(2);
+
+    modeGroup_ = new QButtonGroup(this);
+    modeGroup_->setExclusive(true);
+    const QString labels[3] = {tr("英译汉"), tr("汉译英"), tr("双语")};
+    for (int i = 0; i < 3; ++i) {
+        auto *btn = new QPushButton(labels[i], modeSegment);
+        btn->setObjectName(QStringLiteral("modeSegmentBtn"));
+        btn->setCheckable(true);
+        btn->setCursor(Qt::PointingHandCursor);
+        modeGroup_->addButton(btn, i);
+        segLayout->addWidget(btn);
+        modeButtons_[i] = btn;
+    }
+    modeButtons_[0]->setChecked(true);
+    headerLayout->addWidget(modeSegment);
+
+    engineBox_ = new QComboBox(appHeader_);
+    engineBox_->setObjectName(QStringLiteral("engineSelect"));
+    engineBox_->addItems({QStringLiteral("Google"), QStringLiteral("OpenAI"), QStringLiteral("Baidu")});
+    engineBox_->setMinimumWidth(104);
+    engineBox_->setCursor(Qt::PointingHandCursor);
+    headerLayout->addWidget(engineBox_);
+
+    headerLayout->addStretch();
+
+    selectionBtn_ = new QPushButton(tr("划词"), appHeader_);
+    selectionBtn_->setObjectName(QStringLiteral("chipToggle"));
+    selectionBtn_->setCheckable(true);
+    selectionBtn_->setChecked(true);
+    selectionBtn_->setFixedHeight(32);
+    selectionBtn_->setCursor(Qt::PointingHandCursor);
+    selectionBtn_->setToolTip(tr("开启/暂停跨应用划词翻译"));
+    headerLayout->addWidget(selectionBtn_);
+
+    dictBtn_ = new QPushButton(tr("查词"), appHeader_);
+    dictBtn_->setObjectName(QStringLiteral("dictTrigger"));
+    dictBtn_->setIcon(QIcon(QStringLiteral(":/icon-search.svg")));
+    dictBtn_->setIconSize(QSize(14, 14));
+    dictBtn_->setFixedHeight(32);
+    dictBtn_->setCursor(Qt::PointingHandCursor);
+    dictBtn_->setToolTip(tr("呼出独立查词面板（全局热键默认 Alt+D）"));
+    headerLayout->addWidget(dictBtn_);
+
+    auto *headerDivider = new QFrame(appHeader_);
+    headerDivider->setObjectName(QStringLiteral("headerDivider"));
+    headerDivider->setFixedSize(1, 18);
+    headerLayout->addWidget(headerDivider);
+
+    onTopBtn_ = makeIconButton(QStringLiteral(":/icon-pin.svg"), tr("始终置顶"), true);
+    screenshotBtn_ = makeIconButton(QStringLiteral(":/icon-capture.svg"), tr("区域截图预览"));
+    settingsBtn_ = makeIconButton(QStringLiteral(":/icon-settings.svg"), tr("统一设置"));
+    moreBtn_ = makeIconButton(QStringLiteral(":/icon-more.svg"), tr("更多选项"));
+    headerLayout->addWidget(onTopBtn_);
+    headerLayout->addWidget(screenshotBtn_);
+    headerLayout->addWidget(settingsBtn_);
+    headerLayout->addWidget(moreBtn_);
+
+    rootLayout->addWidget(appHeader_);
+
+    // ---- 主翻译画布 ----
+    auto *canvasBody = new QWidget(rootWidget);
+    auto *bodyLayout = new QVBoxLayout(canvasBody);
+    bodyLayout->setContentsMargins(16, 14, 16, 16);
+    bodyLayout->setSpacing(12);
+
+    cardEn2Zh_ = new TranslatePairCard(
+        tr("英文 · 原文"),
+        tr("中文 · 译文"),
+        tr("输入英文，Enter 翻译，Shift+Enter 换行"),
+        tr("译文将显示在这里"),
+        [this] { en2zhTranslate(); },
+        [this] { clipboard_->setText(cardEn2Zh_->outputView->toPlainText()); },
+        [this] { actionMinimalist_->setChecked(false); },
+        canvasBody);
+
+    cardZh2En_ = new TranslatePairCard(
+        tr("中文 · 原文"),
+        tr("English · 译文"),
+        tr("输入中文，Enter 翻译，Shift+Enter 换行"),
+        tr("Translation will appear here"),
+        [this] { zh2enTranslate(); },
+        [this] { clipboard_->setText(cardZh2En_->outputView->toPlainText()); },
+        [this] { actionMinimalist_->setChecked(false); },
+        canvasBody);
+
+    bodyLayout->addWidget(cardEn2Zh_, 1);
+    bodyLayout->addWidget(cardZh2En_, 1);
+    cardZh2En_->hide();
+
+    rootLayout->addWidget(canvasBody, 1);
+    setCentralWidget(rootWidget);
+    UiTheme::applyWindowsTitlebarStyle(this);
+}
+
+QPushButton *MainWindow::makeIconButton(const QString &iconPath, const QString &tooltip, bool checkable) {
+    auto *btn = new QPushButton(appHeader_);
+    btn->setObjectName(QStringLiteral("headerIconBtn"));
+    btn->setIcon(QIcon(iconPath));
+    btn->setIconSize(QSize(16, 16));
+    btn->setFixedSize(32, 32);
+    btn->setCheckable(checkable);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setToolTip(tooltip);
+    return btn;
+}
+
+void MainWindow::initVariables() {
+    googleEngine_ = std::make_shared<GoogleEngine>();
+    openaiEngine_ = std::make_shared<OpenAIEngine>();
+    baiduEngine_ = std::make_shared<BaiduEngine>();
+    engine_ = std::static_pointer_cast<BasicEngine>(googleEngine_);
+    cursorEN_ = new QTextCursor(cardZh2En_->outputView->textCursor());
+    cursorZH_ = new QTextCursor(cardEn2Zh_->outputView->textCursor());
+    clipboard_ = QGuiApplication::clipboard();
+    screenshot_ = new ScreenCapture(this);
+    dictPanel_ = new DictPanel(openaiEngine_);
+    dictHotkey_ = new GlobalHotkey(1, this);
+    updateManager_ = new UpdateManager(this);
+
+    mouseListener_ = new MouseSelection();
+    mouseListener_->setSuppressCheck([this](int x, int y) {
+        return dictPanel_ && dictPanel_->shouldSuppressMouse(x, y);
+    });
+}
+
+void MainWindow::initMenu() {
+    moreMenu_ = new QMenu(this);
+
+    const QString hotkey = QString::fromStdString(Settings::DICT_HOTKEY);
+    actionOpenDict_ = new QAction(tr("查单词面板 (%1)").arg(hotkey), this);
+    actionOpenDict_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+    addAction(actionOpenDict_);
+    moreMenu_->addAction(actionOpenDict_);
+
+    auto *openSettingsAction = new QAction(tr("统一设置…"), this);
+    connect(openSettingsAction, &QAction::triggered, this, &MainWindow::openSettingsWindow);
+    moreMenu_->addAction(openSettingsAction);
+
+    moreMenu_->addSeparator();
+
+    actionHideInput_ = new QAction(tr("隐藏输入框"), this);
+    actionHideInput_->setCheckable(true);
+    moreMenu_->addAction(actionHideInput_);
+
+    actionMinimalist_ = new QAction(tr("极简模式"), this);
+    actionMinimalist_->setCheckable(true);
+    actionMinimalist_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")));
+    addAction(actionMinimalist_);
+    moreMenu_->addAction(actionMinimalist_);
+
+    actionAutoCopyEn_ = new QAction(tr("自动复制英文输出"), this);
+    actionAutoCopyEn_->setCheckable(true);
+    actionAutoCopyEn_->setChecked(Settings::AUTO_COPY_EN);
+    moreMenu_->addAction(actionAutoCopyEn_);
+
+    actionStream_ = new QAction(tr("OpenAI 流式输出"), this);
+    actionStream_->setCheckable(true);
+    actionStream_->setChecked(Settings::STREAM_OUTPUT);
+    moreMenu_->addAction(actionStream_);
+
+    moreMenu_->addSeparator();
+
+    auto *fontMenu = moreMenu_->addMenu(tr("字体设置"));
+    actionFontZH_ = new QAction(tr("中文字体…"), this);
+    actionFontEN_ = new QAction(tr("英文字体…"), this);
+    fontMenu->addAction(actionFontZH_);
+    fontMenu->addAction(actionFontEN_);
+
+    actionSetProxy_ = new QAction(tr("设置代理…"), this);
+    actionCheckProxy_ = new QAction(tr("检查代理"), this);
+    actionOpenAIAPI_ = new QAction(tr("修改 OpenAI API…"), this);
+    actionBaiduAPI_ = new QAction(tr("修改百度 API…"), this);
+    moreMenu_->addAction(actionSetProxy_);
+    moreMenu_->addAction(actionCheckProxy_);
+    moreMenu_->addAction(actionOpenAIAPI_);
+    moreMenu_->addAction(actionBaiduAPI_);
+
+    moreMenu_->addSeparator();
+
+    actionCheckUpdate_ = new QAction(tr("检查更新…"), this);
+    actionManual_ = new QAction(tr("帮助手册"), this);
+    actionAbout_ = new QAction(tr("关于"), this);
+    moreMenu_->addAction(actionCheckUpdate_);
+    moreMenu_->addAction(actionManual_);
+    moreMenu_->addAction(actionAbout_);
+}
+
+void MainWindow::initSignalSlot() {
+    cardEn2Zh_->inputEdit->installEventFilter(this);
+    cardZh2En_->inputEdit->installEventFilter(this);
+
+    connect(modeGroup_, &QButtonGroup::idClicked, this, &MainWindow::onModeSelected);
+    connect(engineBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::engineBoxChanged);
+    connect(selectionBtn_, &QPushButton::toggled, this, &MainWindow::selectionToggled);
+    connect(onTopBtn_, &QPushButton::toggled, this, &MainWindow::onTopToggled);
+    connect(dictBtn_, &QPushButton::clicked, this, &MainWindow::summonDictPanel);
+    connect(screenshotBtn_, &QPushButton::clicked, this, &MainWindow::screenshotTranslate);
+    connect(settingsBtn_, &QPushButton::clicked, this, &MainWindow::openSettingsWindow);
+    connect(moreBtn_, &QPushButton::clicked, this, &MainWindow::showMoreMenu);
+
+    connect(mouseListener_, &MouseSelection::passSelectedText, this, &MainWindow::recvFromMouseListener);
+    connect(dictHotkey_, &GlobalHotkey::activated, this, &MainWindow::summonDictPanel);
+
+    connect(actionOpenDict_, &QAction::triggered, this, &MainWindow::summonDictPanel);
+    connect(actionHideInput_, &QAction::toggled, this, &MainWindow::hideInputToggled);
+    connect(actionMinimalist_, &QAction::toggled, this, &MainWindow::minimalistToggled);
+    connect(actionAutoCopyEn_, &QAction::toggled, this, [](bool checked) {
+        Settings::AUTO_COPY_EN = checked;
+    });
+    connect(actionStream_, &QAction::toggled, this, [](bool checked) {
+        Settings::STREAM_OUTPUT = checked;
+    });
+    connect(actionFontZH_, &QAction::triggered, this, &MainWindow::setFontZH);
+    connect(actionFontEN_, &QAction::triggered, this, &MainWindow::setFontEN);
+    connect(actionSetProxy_, &QAction::triggered, this, &MainWindow::setProxy);
+    connect(actionCheckProxy_, &QAction::triggered, this, &MainWindow::checkProxy);
+    connect(actionOpenAIAPI_, &QAction::triggered, this, &MainWindow::enterOpenAIAPI);
+    connect(actionBaiduAPI_, &QAction::triggered, this, &MainWindow::enterBaiduAPI);
+    connect(actionCheckUpdate_, &QAction::triggered, this, &MainWindow::checkUpdatesManual);
+    connect(actionManual_, &QAction::triggered, this, &MainWindow::openManual);
+    connect(actionAbout_, &QAction::triggered, this, &MainWindow::about);
+
+    // 截图保持轻量预览与保存
+    connect(screenshot_, &ScreenCapture::canceled, this, [this] {
+        if (!closing_) {
+            mouseListener_->setIfMouseSelect(selectionBtn_->isChecked());
+            cardEn2Zh_->setStatus(tr("已取消截图"));
+        }
+    });
+    connect(screenshot_, &ScreenCapture::failed, this, [this](const QString &message) {
+        mouseListener_->setIfMouseSelect(selectionBtn_->isChecked());
+        cardEn2Zh_->setStatus(message);
+    });
+    connect(screenshot_, &ScreenCapture::captured, this, [this](const QImage &image) {
+        mouseListener_->setIfMouseSelect(selectionBtn_->isChecked());
+        const auto backend = QString::fromStdString(Settings::OCR_BACKEND);
+        const auto *info = Ocr::backendInfo(backend);
+        cardEn2Zh_->setStatus(tr("截图完成；%1 尚未接入，当前仅预览").arg(info ? info->name : backend));
+
+        auto *viewer = new QDialog(this);
+        viewer->setAttribute(Qt::WA_DeleteOnClose);
+        viewer->setWindowTitle(tr("截图预览"));
+        auto *layout = new QVBoxLayout(viewer);
+        layout->setContentsMargins(16, 16, 16, 14);
+        layout->setSpacing(12);
+        auto *label = new QLabel(viewer);
+        label->setPixmap(QPixmap::fromImage(image));
+        auto *scroll = new QScrollArea(viewer);
+        scroll->setWidget(label);
+        layout->addWidget(scroll, 1);
+
+        auto *btnRow = new QHBoxLayout();
+        btnRow->addStretch();
+        auto *closeBtn = new QPushButton(tr("关闭"), viewer);
+        connect(closeBtn, &QPushButton::clicked, viewer, &QDialog::close);
+        btnRow->addWidget(closeBtn);
+        auto *saveBtn = new QPushButton(tr("保存图片…"), viewer);
+        saveBtn->setProperty("primary", true);
+        connect(saveBtn, &QPushButton::clicked, viewer, [viewer, image] {
+            const auto path = QFileDialog::getSaveFileName(
+                viewer, tr("保存截图"), QStringLiteral("screenshot.png"), tr("PNG 图片 (*.png)"));
+            if (path.isEmpty())
+                return;
+            QSaveFile output(path);
+            if (!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG") || !output.commit())
+                QMessageBox::warning(viewer, tr("保存失败"), tr("无法写入图片，请检查路径和权限。"));
+        });
+        btnRow->addWidget(saveBtn);
+        layout->addLayout(btnRow);
+
+        const auto available = screen()->availableGeometry().size();
+        viewer->resize(qMin(900, int(available.width() * 0.85)), qMin(650, int(available.height() * 0.85)));
+        UiTheme::applyWindowsTitlebarStyle(viewer);
+        viewer->show();
+    });
+
+    // 自动更新回调
+    connect(updateManager_, &UpdateManager::updateAvailable, this, [this](const ReleaseInfo &info, bool) {
+        updateManager_->showUpdateDialog(info, this);
+    });
+    connect(updateManager_, &UpdateManager::upToDate, this, [this](const QString &current, bool silent) {
+        if (!silent) {
+            QMessageBox::information(this, tr("检查更新"), tr("当前已是最新版本（v%1）。").arg(current));
+        }
+    });
+    connect(updateManager_, &UpdateManager::checkFailed, this, [this](const QString &error, bool silent) {
+        if (!silent)
+            QMessageBox::warning(this, tr("检查更新失败"), error);
+    });
+    connect(updateManager_, &UpdateManager::restartRequiredForUpdate, this, [this] {
+        closing_ = true;
+        close();
+    });
+}
+
+void MainWindow::initWindows() {
+    resize(std::max(620, _SIZE_WIDTH), std::max(360, _SIZE_HEIGHT));
+    applyEditorFont();
+
+    const QString prefEngine = QString::fromStdString(Settings::PREFFERED_ENGINE);
+    int engIdx = engineBox_->findText(prefEngine, Qt::MatchFixedString);
+    if (engIdx < 0 && prefEngine.compare(QStringLiteral("ChatGPT"), Qt::CaseInsensitive) == 0)
+        engIdx = 1;
+    engineBox_->setCurrentIndex(engIdx >= 0 ? engIdx : 0);
+    engineBoxChanged(engineBox_->currentIndex());
+
+    onTopBtn_->setChecked(_ON_TOP_FLAG);
+    actionHideInput_->setChecked(_HIDE_INPUT_FLAG);
+    actionMinimalist_->setChecked(_MINIMAL_FLAG);
+
+    if (!mouseListener_->isAvailable()) {
+        selectionBtn_->setChecked(false);
+        selectionBtn_->setEnabled(false);
+        selectionBtn_->setToolTip(tr("当前桌面未提供 Qt 主选区，跨应用划词尚未适配"));
+    } else {
+        selectionBtn_->setChecked(Settings::USE_SELECT_TEXT);
+        mouseListener_->setIfMouseSelect(Settings::USE_SELECT_TEXT);
+    }
+
+    applyGlobalHotkey();
+    refreshEngineBadges();
+    updateWindow();
+}
+
+void MainWindow::applyEditorFont() {
+    const QFont edFont = UiTheme::makeUiFont(std::clamp(Settings::FONT_SIZE, 10, 28));
+    for (auto *card : {cardEn2Zh_, cardZh2En_}) {
+        card->inputEdit->setFont(edFont);
+        card->inputEdit->document()->setDefaultFont(edFont);
+        card->outputView->setFont(edFont);
+        card->outputView->document()->setDefaultFont(edFont);
+    }
+}
+
+void MainWindow::applyGlobalHotkey() {
+    const QString hk = Settings::DICT_HOTKEY.empty()
+        ? QStringLiteral("Alt+D")
+        : QString::fromStdString(Settings::DICT_HOTKEY);
+    const bool ok = dictHotkey_->registerShortcut(hk);
+    actionOpenDict_->setText(tr("查单词面板 (%1)").arg(hk));
+#ifdef Q_OS_WIN
+    if (ok) {
+        dictBtn_->setToolTip(tr("呼出独立查词面板（全局热键 %1）").arg(hk));
+        cardEn2Zh_->hotkeyHint->setText(tr("%1 查词").arg(hk));
+        cardZh2En_->hotkeyHint->setText(tr("%1 查词").arg(hk));
+    } else {
+        dictBtn_->setToolTip(tr("全局热键 %1 注册失败（可能被占用），可点击此按钮或按 Ctrl+Shift+D").arg(hk));
+        cardEn2Zh_->hotkeyHint->setText(tr("热键冲突 · 点顶部查词"));
+        cardZh2En_->hotkeyHint->setText(tr("热键冲突 · 点顶部查词"));
+    }
+#else
+    Q_UNUSED(ok);
+    dictBtn_->setToolTip(tr("呼出独立查词面板（窗口内快捷键 Ctrl+Shift+D）"));
+    cardEn2Zh_->hotkeyHint->setText(tr("Ctrl+Shift+D 查词"));
+    cardZh2En_->hotkeyHint->setText(tr("Ctrl+Shift+D 查词"));
+#endif
+}
+
+void MainWindow::showEvent(QShowEvent *event) {
+    QMainWindow::showEvent(event);
+    UiTheme::applyWindowsTitlebarStyle(this);
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    if (!initializing_)
+        SET_SIZE(width(), height());
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    closing_ = true;
+    SET_SIZE(width(), height());
+    SET_PROXY_FLAG(BasicEngine::proxy_flag);
+    SET_PROXY_ADDRESS(BasicEngine::proxy_address);
+    SET_PROXY_PORT(BasicEngine::proxy_port);
+    WRITE_SETTINGS();
+
+    if (dictHotkey_)
+        dictHotkey_->unregister();
+    if (dictPanel_)
+        dictPanel_->shutdown();
+    if (screenshot_)
+        screenshot_->cancel(false);
+    if (updateManager_)
+        updateManager_->cancelAll();
+    cancelTranslations();
+    event->accept();
+    QApplication::quit();
 }
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
-	// Check if the event is a key press event
-	if (event->type() == QEvent::KeyPress) {
-		auto *keyEvent = dynamic_cast<QKeyEvent *>(event);
+    if (event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (keyEvent->key() == Qt::Key_Return && keyEvent->modifiers() == Qt::ShiftModifier) {
+            if (obj == cardZh2En_->inputEdit || obj == cardEn2Zh_->inputEdit) {
+                if (auto *textEdit = qobject_cast<QPlainTextEdit *>(obj))
+                    textEdit->insertPlainText(QStringLiteral("\n"));
+                return true;
+            }
+        } else if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
+            if (obj == cardZh2En_->inputEdit) {
+                zh2enTranslate();
+                clearFocus();
+                return true;
+            }
+            if (obj == cardEn2Zh_->inputEdit) {
+                en2zhTranslate();
+                clearFocus();
+                return true;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(obj, event);
+}
 
-		// Handling Shift+Enter for newline insertion
-		if (keyEvent->key() == Qt::Key_Return && keyEvent->modifiers() == Qt::ShiftModifier) {
-			if (obj == ui->inputZH || obj == ui->inputEN) {
-                auto *textEdit = qobject_cast<QPlainTextEdit *>(obj);
-				if (textEdit) {
-					textEdit->insertPlainText("\n");
-				}
-				return true;
-			}
-		}
-			// Handling Enter for triggering translation
-		else if (keyEvent->key() == Qt::Key_Return) {
-			if (obj == ui->inputZH) {
-				zh2enTranslate();
-				this->clearFocus();
-				return true;
-			} else if (obj == ui->inputEN) {
-				en2zhTranslate();
-				this->clearFocus();
-				return true;
-			}
-		}
-	}
-	// Pass the event on to the parent class
-	return QMainWindow::eventFilter(obj, event);
+void MainWindow::onModeSelected(int modeIndex) {
+    currentMode_ = modeIndex;
+    updateWindow();
+}
+
+void MainWindow::updateWindow() {
+    const bool hideInput = actionHideInput_->isChecked();
+    cardEn2Zh_->setInputHidden(hideInput);
+    cardZh2En_->setInputHidden(hideInput);
+    if (currentMode_ == 0) {
+        cardEn2Zh_->show();
+        cardZh2En_->hide();
+    } else if (currentMode_ == 1) {
+        cardEn2Zh_->hide();
+        cardZh2En_->show();
+    } else {
+        cardEn2Zh_->show();
+        cardZh2En_->show();
+    }
+}
+
+void MainWindow::ensureEn2ZhVisible() {
+    if (currentMode_ == 1) {
+        modeButtons_[0]->setChecked(true);
+        onModeSelected(0);
+    }
+}
+
+void MainWindow::refreshEngineBadges() {
+    QString badge = engineBox_->currentText();
+    if (engineBox_->currentIndex() == 1) {
+        const QString model = QString::fromStdString(Settings::OPENAI_MODEL).trimmed();
+        badge = model.isEmpty() ? QStringLiteral("OpenAI") : QStringLiteral("OpenAI · %1").arg(model);
+    }
+    cardEn2Zh_->engineBadge->setText(badge);
+    cardZh2En_->engineBadge->setText(badge);
 }
 
 void MainWindow::en2zhTranslate() {
-    startTranslation(ui->inputEN->toPlainText(), true);
+    const QString text = cardEn2Zh_->inputEdit->toPlainText();
+    if (text.trimmed().isEmpty()) {
+        cardEn2Zh_->setStatus(tr("请输入要翻译的英文"));
+        return;
+    }
+    startTranslation(text, true);
+}
+
+void MainWindow::zh2enTranslate() {
+    const QString text = cardZh2En_->inputEdit->toPlainText();
+    if (text.trimmed().isEmpty()) {
+        cardZh2En_->setStatus(tr("请输入要翻译的中文"));
+        return;
+    }
+    startTranslation(text, false);
 }
 
 void MainWindow::startTranslation(const QString &text, bool en2zh) {
-    auto &pending = en2zh ? en2zh_request : zh2en_request;
+    auto &pending = en2zh ? en2zhRequest_ : zh2enRequest_;
     auto old = pending;
     pending.clear();
     if (old)
         old->cancel();
-    auto *output = en2zh ? ui->outputZH : ui->outputEN;
-    output->clear();
-    setCursorFormat(en2zh ? cursorZH : cursorEN);
-    auto *request = en2zh ? engine->en2zh(text, ui->actionChatGPT_Stream->isChecked())
-                         : engine->zh2en(text, ui->actionChatGPT_Stream->isChecked());
+
+    auto *card = en2zh ? cardEn2Zh_ : cardZh2En_;
+    card->outputView->clear();
+    setCursorFormat(en2zh ? cursorZH_ : cursorEN_);
+    card->setStatus(tr("正在翻译…"));
+
+    const bool stream = actionStream_->isChecked();
+    auto *request = en2zh ? engine_->en2zh(text, stream) : engine_->zh2en(text, stream);
     pending = request;
-    (en2zh ? ui->statusEN : ui->statusZH)->setText("正在翻译...");
-    connect(request, &TranslationReply::text, this, [this, request, en2zh](const QString &text) {
-        if ((en2zh ? en2zh_request : zh2en_request) == request)
-            display_status_result(text, "正在翻译...", en2zh);
+
+    connect(request, &TranslationReply::text, this, [this, request, en2zh](const QString &chunk) {
+        if ((en2zh ? en2zhRequest_ : zh2enRequest_) == request)
+            display_status_result(chunk, tr("正在翻译…"), en2zh);
     });
     connect(request, &TranslationReply::finished, this, [this, request, en2zh](const QString &, const QString &status) {
-        auto &pending = en2zh ? en2zh_request : zh2en_request;
-        if (pending == request) {
+        auto &slot = en2zh ? en2zhRequest_ : zh2enRequest_;
+        if (slot == request) {
             display_status_result({}, status, en2zh);
-            pending.clear();
+            slot.clear();
         }
     });
 }
 
 void MainWindow::cancelTranslations() {
-    for (auto *pending : {&en2zh_request, &zh2en_request}) {
+    for (auto *pending : {&en2zhRequest_, &zh2enRequest_}) {
         auto request = *pending;
         pending->clear();
         if (request)
@@ -150,425 +850,349 @@ void MainWindow::cancelTranslations() {
     }
 }
 
-void MainWindow::zh2enTranslate() {
-    startTranslation(ui->inputZH->toPlainText(), false);
+void MainWindow::display_status_result(const QString &output, const QString &status, bool en2zh) {
+    if (en2zh) {
+        cardEn2Zh_->setStatus(status);
+        cursorZH_->insertText(output);
+    } else {
+        cardZh2En_->setStatus(status);
+        cursorEN_->insertText(output);
+        if (actionAutoCopyEn_->isChecked() && !cardZh2En_->outputView->toPlainText().isEmpty())
+            clipboard_->setText(cardZh2En_->outputView->toPlainText());
+    }
 }
 
-void MainWindow::recv_from_mouse_listener(const QString& text) {
-    if (closing || screenshot->isActive())
+void MainWindow::setCursorFormat(QTextCursor *cursor) {
+    cursor->movePosition(QTextCursor::Start);
+    QTextBlockFormat fmt;
+    fmt.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
+    cursor->setBlockFormat(fmt);
+}
+
+void MainWindow::recvFromMouseListener(const QString &text) {
+    if (closing_ || screenshot_->isActive() || (dictPanel_ && dictPanel_->isActiveWindow()))
         return;
-    ui->inputEN->setPlainText(text);
+    ensureEn2ZhVisible();
+    cardEn2Zh_->inputEdit->setPlainText(text);
     en2zhTranslate();
 }
 
-void MainWindow::selectionCheckBox_changed() {
-    if (ui->selectionCheckBox->isChecked()){
-        mouse_listener->setIfMouseSelect(true);
-    }else {
-        mouse_listener->setIfMouseSelect(false);
+void MainWindow::selectionToggled(bool checked) {
+    Settings::USE_SELECT_TEXT = checked;
+    if (mouseListener_)
+        mouseListener_->setIfMouseSelect(checked);
+}
+
+void MainWindow::onTopToggled(bool checked) {
+    onTopBtn_->setIcon(QIcon(checked ? QStringLiteral(":/icon-pin-active.svg") : QStringLiteral(":/icon-pin.svg")));
+    SET_ON_TOP_FLAG(checked);
+    setWindowFlag(Qt::WindowStaysOnTopHint, checked);
+    if (!initializing_) {
+        show();
+        UiTheme::applyWindowsTitlebarStyle(this);
     }
 }
 
-void MainWindow::on_copyZHBtn_clicked() {
-    ui->outputZH->selectAll();
-    ui->outputZH->copy();
-    ui->outputZH->moveCursor(QTextCursor::End);
-//    clipboard->setText(ui->outputZH->toPlainText());
+void MainWindow::hideInputToggled(bool checked) {
+    SET_HIDE_INPUT_FLAG(checked);
+    updateWindow();
 }
 
-void MainWindow::onTopCheckBox_changed() {
-    SET_ON_TOP_FLAG(ui->onTopCheckBox->isChecked());
-    if (_ON_TOP_FLAG){
-        this->setWindowFlags(Qt::WindowStaysOnTopHint);
-        this->show();
-    } else {
-        this->setWindowFlags(Qt::Widget);
-        this->show();
-    }
+void MainWindow::minimalistToggled(bool checked) {
+    SET_MINIMAL_FLAG(checked);
+    appHeader_->setVisible(!checked);
+    cardEn2Zh_->setMinimalist(checked);
+    cardZh2En_->setMinimalist(checked);
 }
 
-void MainWindow::display_status_result(const QString& output, const QString& status, bool flag) {
-    if (flag){
-        ui->statusEN->setText(status);
-        cursorZH->insertText(output);
-//        ui->outputZH->setPlainText(output);
-    } else {
-        ui->statusZH->setText(status);
-        cursorEN->insertText(output);
-//        ui->outputEN->setPlainText(output);
-        if (ui->actionAuto_Copy_EN->isChecked()){
-            clipboard->setText(ui->outputEN->toPlainText());
-        }
-    }
-}
-
-void MainWindow::initTest() {
-    ui->inputZH->setPlainText("请在这里输入中文");
-    ui->inputEN->setPlainText("请在这里输入英文");
-    ui->outputEN->setText("这里会输出英文");
-    ui->outputZH->setText("这里会输出中文");
-}
-
-void MainWindow::initVariable() {
-    google_engine = std::make_shared<GoogleEngine>();
-    openai_engine = std::make_shared<OpenAIEngine>();
-    baidu_engine = std::make_shared<BaiduEngine>();
-    engine = std::static_pointer_cast<BasicEngine>(google_engine);
-    cursorEN = new QTextCursor(ui->outputEN->textCursor());
-    cursorZH = new QTextCursor(ui->outputZH->textCursor());
-    mouse_listener = new MouseSelection();
-    clipboard = QGuiApplication::clipboard();
-    screenshot = new ScreenCapture(this);
-}
-
-void MainWindow::initSignalSlot() {
-    QObject::connect(mouse_listener, &MouseSelection::passSelectedText, this, &MainWindow::recv_from_mouse_listener);
-    QObject::connect(ui->selectionCheckBox, &QCheckBox::checkStateChanged, this, &MainWindow::selectionCheckBox_changed);
-    QObject::connect(ui->onTopCheckBox, &QCheckBox::checkStateChanged, this, &MainWindow::onTopCheckBox_changed);
-    QObject::connect(ui->modeBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::updateWindow);
-    QObject::connect(ui->hideInputCheckBox, &QCheckBox::checkStateChanged, this, &MainWindow::updateWindow);
-    QObject::connect(ui->engineBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::engineBox_changed);
-    QObject::connect(ui->actionCheck_Proxy, &QAction::triggered, this, &MainWindow::check_proxy);
-    QObject::connect(ui->actionSet_Proxy, &QAction::triggered, this, &MainWindow::set_proxy);
-    QObject::connect(ui->actionMinimalist_Mode, &QAction::triggered, this, &MainWindow::minimalListMode);
-    QObject::connect(ui->actionModify_OpenAI_API, &QAction::triggered, this, &MainWindow::enterOpenAIAPI);
-    QObject::connect(ui->actionModify_Baidu_API, &QAction::triggered, this, &MainWindow::enterBaiduAPI);
-    ui->menusettings->addAction(tr("OCR 设置…"), this, &MainWindow::configureOcr);
-    QObject::connect(ui->actionAbout, &QAction::triggered, this, &MainWindow::about);
-    QObject::connect(ui->screenshotBtn, &QPushButton::clicked, this, &MainWindow::screenshotTranslate);
-    ui->screenshotBtn->setText(tr("截图"));
-    ui->screenshotBtn->setToolTip(tr("区域截图与预览；C++ 版尚未接入 OCR"));
-    connect(screenshot, &ScreenCapture::canceled, this, [this] {
-        if (!closing) {
-            mouse_listener->setIfMouseSelect(ui->selectionCheckBox->isChecked());
-            ui->statusEN->setText(tr("已取消截图"));
-        }
-    });
-    connect(screenshot, &ScreenCapture::failed, this, [this](const QString &message) {
-        mouse_listener->setIfMouseSelect(ui->selectionCheckBox->isChecked());
-        ui->statusEN->setText(message);
-    });
-    connect(screenshot, &ScreenCapture::captured, this, [this](const QImage &image) {
-        mouse_listener->setIfMouseSelect(ui->selectionCheckBox->isChecked());
-        const auto backend = QString::fromStdString(Settings::OCR_BACKEND);
-        const auto *info = Ocr::backendInfo(backend);
-        ui->statusEN->setText(tr("截图完成；%1 尚未接入，当前仅预览").arg(info ? info->name : backend));
-        auto *viewer = new QDialog(this);
-        viewer->setAttribute(Qt::WA_DeleteOnClose);
-        viewer->setWindowTitle(tr("截图预览"));
-        auto *layout = new QVBoxLayout(viewer);
-        auto *label = new QLabel;
-        label->setAccessibleName(tr("选区截图"));
-        label->setPixmap(QPixmap::fromImage(image));
-        auto *scroll = new QScrollArea;
-        scroll->setWidget(label);
-        layout->addWidget(scroll);
-        auto *save = new QPushButton(tr("保存图片…"));
-        layout->addWidget(save);
-        connect(save, &QPushButton::clicked, viewer, [viewer, image] {
-            const auto path = QFileDialog::getSaveFileName(viewer, tr("保存截图"),
-                                                         "screenshot.png", tr("PNG 图片 (*.png)"));
-            if (path.isEmpty())
-                return;
-            QSaveFile output(path);
-            if (!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG") || !output.commit())
-                QMessageBox::warning(viewer, tr("保存失败"), tr("无法写入图片，请检查路径和权限。"));
-        });
-        auto *close = new QPushButton(tr("关闭"));
-        layout->addWidget(close);
-        connect(close, &QPushButton::clicked, viewer, &QDialog::close);
-        const auto available = screen()->availableGeometry().size();
-        viewer->resize(qMin(900, int(available.width() * 0.85)), qMin(650, int(available.height() * 0.85)));
-        viewer->show();
-    });
-    QObject::connect(ui->actionManual, &QAction::triggered, this, &MainWindow::openManual);
-}
-
-void MainWindow::initEvent() {
-    ui->outputEN->hide();
-    ui->inputZH->hide();
-    ui->inputZH->installEventFilter(this);
-    ui->inputEN->installEventFilter(this);
-}
-
-void MainWindow::initSettings() {
-    READ_SETTINGS();
-}
-
-void MainWindow::initWindows() {
-    setWindowTitle("not-powerful-translator");
-    setWindowIcon(QIcon(":/IDI_ICON1"));
-    resize(_SIZE_WIDTH, _SIZE_HEIGHT);
-    if (_ON_TOP_FLAG){
-        this->setWindowFlags(Qt::WindowStaysOnTopHint);
-        ui->onTopCheckBox->setChecked(true);
-    }
-    if (_MINIMAL_FLAG){
-        ui->actionMinimalist_Mode->setChecked(true);
-        ui->display_widget->hide();
-        ui->func_widget->hide();
-    }
-    if (_HIDE_INPUT_FLAG){
-        ui->hideInputCheckBox->setChecked(true);
-        ui->inputZH->hide();
-        ui->inputEN->hide();
-    }
-    ui->copyZHBtn->hide();
-    if (!mouse_listener->isAvailable()) {
-        ui->selectionCheckBox->setChecked(false);
-        ui->selectionCheckBox->setEnabled(false);
-        ui->selectionCheckBox->setToolTip(tr("当前桌面未提供 Qt 主选区，跨应用划词尚未适配"));
-    }
-}
-
-void MainWindow::engineBox_changed(int index) {
+void MainWindow::engineBoxChanged(int index) {
     switch (index) {
         case 0:
-            engine = std::static_pointer_cast<BasicEngine>(google_engine);
+            engine_ = std::static_pointer_cast<BasicEngine>(googleEngine_);
+            SET_PREFFERED_ENGINE("Google");
             break;
         case 1:
-            if (!CHECK_OPENAI_API())
+            if (!CHECK_OPENAI_API() && !initializing_)
                 enterOpenAIAPI();
-            if (CHECK_OPENAI_API()){
-                engine = std::static_pointer_cast<BasicEngine>(openai_engine);
-                engine->setAPI();
+            if (CHECK_OPENAI_API()) {
+                engine_ = std::static_pointer_cast<BasicEngine>(openaiEngine_);
+                engine_->setAPI();
+                SET_PREFFERED_ENGINE("OpenAI");
+            } else {
+                engineBox_->setCurrentIndex(0);
+                return;
             }
-            else
-                ui->engineBox->setCurrentIndex(0);
             break;
         case 2:
-            if (!CHECK_BAIDU_API())
+            if (!CHECK_BAIDU_API() && !initializing_)
                 enterBaiduAPI();
             if (CHECK_BAIDU_API()) {
-                engine = std::static_pointer_cast<BasicEngine>(baidu_engine);
-                engine->setAPI();
+                engine_ = std::static_pointer_cast<BasicEngine>(baiduEngine_);
+                engine_->setAPI();
+                SET_PREFFERED_ENGINE("Baidu");
+            } else {
+                engineBox_->setCurrentIndex(0);
+                return;
             }
-            else
-                ui->engineBox->setCurrentIndex(0);
             break;
         default:
-            engine = std::static_pointer_cast<BasicEngine>(google_engine);
+            engine_ = std::static_pointer_cast<BasicEngine>(googleEngine_);
+            SET_PREFFERED_ENGINE("Google");
             break;
     }
+    refreshEngineBadges();
+}
+
+void MainWindow::summonDictPanel() {
+    if (closing_ || screenshot_->isActive())
+        return;
+    dictPanel_->summon();
+}
+
+void MainWindow::openSettingsWindow() {
+    if (settingsWindow_) {
+        settingsWindow_->raise();
+        settingsWindow_->activateWindow();
+        return;
+    }
+    auto *win = new SettingsWindow(this);
+    win->setAttribute(Qt::WA_DeleteOnClose);
+    connect(win, &SettingsWindow::settingsApplied, this, &MainWindow::onSettingsApplied);
+    connect(win, &SettingsWindow::checkUpdateRequested, this, &MainWindow::checkUpdatesManual);
+    settingsWindow_ = win;
+    win->show();
+}
+
+void MainWindow::onSettingsApplied() {
+    BasicEngine::setProxy(Settings::PROXY_ADDRESS, Settings::PROXY_PORT, !Settings::PROXY_FLAG);
+    openaiEngine_->setAPI();
+    baiduEngine_->setAPI();
+    dictPanel_->applySettings();
+    updateManager_->applyProxy();
+
+    applyEditorFont();
+    applyGlobalHotkey();
+
+    const int engIdx = engineBox_->findText(QString::fromStdString(Settings::PREFFERED_ENGINE), Qt::MatchFixedString);
+    if (engIdx >= 0 && engIdx != engineBox_->currentIndex())
+        engineBox_->setCurrentIndex(engIdx);
+    refreshEngineBadges();
+
+    if (selectionBtn_->isEnabled())
+        selectionBtn_->setChecked(Settings::USE_SELECT_TEXT);
+    actionAutoCopyEn_->setChecked(Settings::AUTO_COPY_EN);
+    actionStream_->setChecked(Settings::STREAM_OUTPUT);
+    onTopBtn_->setChecked(Settings::ON_TOP_FLAG);
+    actionHideInput_->setChecked(Settings::HIDE_INPUT_FLAG);
+    actionMinimalist_->setChecked(Settings::MINIMAL_FLAG);
+    resize(std::max(620, _SIZE_WIDTH), std::max(360, _SIZE_HEIGHT));
+}
+
+void MainWindow::showMoreMenu() {
+    const QPoint anchor = moreBtn_->mapToGlobal(QPoint(moreBtn_->width(), moreBtn_->height() + 4));
+    const int menuW = moreMenu_->sizeHint().width();
+    moreMenu_->exec(QPoint(anchor.x() - menuW, anchor.y()));
+}
+
+void MainWindow::screenshotTranslate() {
+    if (closing_ || screenshot_->isActive())
+        return;
+    ensureEn2ZhVisible();
+    cardEn2Zh_->setStatus(tr("正在截图，Esc 或右键取消…"));
+    mouseListener_->setIfMouseSelect(false);
+    screenshot_->start(this);
+}
+
+void MainWindow::checkUpdatesManual() {
+    updateManager_->checkForUpdates(false);
+}
+
+void MainWindow::checkProxy() {
+    const std::string proxy = BasicEngine::getProxy();
+    QMessageBox::information(this, tr("检查代理"), tr("当前代理为：%1").arg(QString::fromStdString(proxy)));
+}
+
+void MainWindow::setProxy() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("设置 HTTP 代理"));
+    dialog.setFixedSize(420, 195);
+    UiTheme::applyWindowsTitlebarStyle(&dialog);
+
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(24, 20, 24, 18);
+    root->setSpacing(14);
+
+    auto *form = new QFormLayout();
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
+    auto *proxyEdit = new QLineEdit(&dialog);
+    proxyEdit->setPlaceholderText(QStringLiteral("127.0.0.1"));
+    proxyEdit->setText(QString::fromStdString(BasicEngine::proxy_address));
+    auto *portEdit = new QLineEdit(&dialog);
+    portEdit->setPlaceholderText(QStringLiteral("7890"));
+    if (BasicEngine::proxy_port > 0)
+        portEdit->setText(QString::number(BasicEngine::proxy_port));
+    form->addRow(tr("代理地址"), proxyEdit);
+    form->addRow(tr("端口"), portEdit);
+    root->addLayout(form);
+    root->addStretch();
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch();
+    auto *clearBtn = new QPushButton(tr("使用系统代理"), &dialog);
+    connect(clearBtn, &QPushButton::clicked, &dialog, [&] {
+        BasicEngine::setProxy("", 0, true);
+        WRITE_SETTINGS();
+        dictPanel_->applySettings();
+        updateManager_->applyProxy();
+        dialog.accept();
+    });
+    auto *saveBtn = new QPushButton(tr("保存"), &dialog);
+    saveBtn->setProperty("primary", true);
+    connect(saveBtn, &QPushButton::clicked, &dialog, [&] {
+        const QString addr = proxyEdit->text().trimmed();
+        bool ok = false;
+        const int port = portEdit->text().trimmed().toInt(&ok);
+        if (addr.isEmpty() || !ok || port <= 0 || port > 65535) {
+            QMessageBox::warning(&dialog, tr("代理无效"), tr("请输入有效的代理地址与端口。"));
+            return;
+        }
+        BasicEngine::setProxy(addr.toStdString(), port, false);
+        WRITE_SETTINGS();
+        dictPanel_->applySettings();
+        updateManager_->applyProxy();
+        dialog.accept();
+    });
+    btnRow->addWidget(clearBtn);
+    btnRow->addWidget(saveBtn);
+    root->addLayout(btnRow);
+    dialog.exec();
 }
 
 void MainWindow::enterOpenAIAPI() {
     QDialog dialog(this);
-    dialog.setWindowTitle("输入OpenAI API");
-    dialog.resize(200, 200);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *apibaseEdit = new QLineEdit(&dialog);
-    auto *apikeyEdit = new QLineEdit(&dialog);
-    apibaseEdit->setText(QString::fromStdString(_OPENAI_BASE_URL));
-    apibaseEdit->setPlaceholderText("https://api.openai.com/v1");
-    auto *apibaseLabel = new QLabel("OPENAI_BASE_URL", &dialog);
-    auto *apikeyLabel = new QLabel("OPENAI API KEY", &dialog);
-    auto *button = new QPushButton("确定", &dialog);
-    layout->addWidget(apibaseLabel);
-    layout->addWidget(apibaseEdit);
-    layout->addWidget(apikeyLabel);
-    layout->addWidget(apikeyEdit);
-    layout->addWidget(button);
-    QObject::connect(button, &QPushButton::clicked, [&](){
-        SET_OPENAI_BASE_URL(apibaseEdit->text().toStdString());
-        SET_OPENAI_API_KEY(apikeyEdit->text().toStdString());
-        dialog.close();
+    dialog.setWindowTitle(tr("配置 OpenAI API"));
+    dialog.setFixedSize(460, 240);
+    UiTheme::applyWindowsTitlebarStyle(&dialog);
+
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(24, 20, 24, 18);
+    root->setSpacing(12);
+
+    auto *form = new QFormLayout();
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
+    auto *baseEdit = new QLineEdit(&dialog);
+    baseEdit->setPlaceholderText(QString::fromStdString(Settings::resolve_openai_base_url()));
+    baseEdit->setText(QString::fromStdString(_OPENAI_BASE_URL));
+    auto *keyEdit = new QLineEdit(&dialog);
+    keyEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    keyEdit->setPlaceholderText(QStringLiteral("sk-..."));
+    keyEdit->setText(QString::fromStdString(_OPENAI_API_KEY));
+    auto *modelEdit = new QLineEdit(&dialog);
+    modelEdit->setPlaceholderText(QStringLiteral("gpt-4o-mini"));
+    modelEdit->setText(QString::fromStdString(_OPENAI_MODEL));
+    form->addRow(QStringLiteral("OpenAI Base URL"), baseEdit);
+    form->addRow(QStringLiteral("OpenAI API Key"), keyEdit);
+    form->addRow(QStringLiteral("OpenAI Model"), modelEdit);
+    root->addLayout(form);
+    root->addStretch();
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch();
+    auto *cancelBtn = new QPushButton(tr("取消"), &dialog);
+    connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+    auto *saveBtn = new QPushButton(tr("保存"), &dialog);
+    saveBtn->setProperty("primary", true);
+    connect(saveBtn, &QPushButton::clicked, &dialog, [&] {
+        SET_OPENAI_BASE_URL(baseEdit->text().trimmed().toStdString());
+        SET_OPENAI_API_KEY(keyEdit->text().trimmed().toStdString());
+        const QString model = modelEdit->text().trimmed();
+        SET_OPENAI_MODEL((model.isEmpty() ? QStringLiteral("gpt-4o-mini") : model).toStdString());
+        openaiEngine_->setAPI();
+        refreshEngineBadges();
+        WRITE_SETTINGS();
+        dialog.accept();
     });
-    dialog.show();
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(saveBtn);
+    root->addLayout(btnRow);
     dialog.exec();
 }
 
 void MainWindow::enterBaiduAPI() {
     QDialog dialog(this);
-    dialog.setWindowTitle("输入Baidu API");
-    dialog.resize(200, 200);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *apibaseEdit = new QLineEdit(&dialog);
-    auto *apikeyEdit = new QLineEdit(&dialog);
-    auto *apibaseLabel = new QLabel("BAIDU APPID", &dialog);
-    auto *apikeyLabel = new QLabel("BAIDU KEY", &dialog);
-    auto *button = new QPushButton("确定", &dialog);
-    layout->addWidget(apibaseLabel);
-    layout->addWidget(apibaseEdit);
-    layout->addWidget(apikeyLabel);
-    layout->addWidget(apikeyEdit);
-    layout->addWidget(button);
-    QObject::connect(button, &QPushButton::clicked, [&](){
-        SET_BAIDU_APPID(apibaseEdit->text().toStdString());
-        SET_BAIDU_KEY(apikeyEdit->text().toStdString());
-        dialog.close();
-    });
-    dialog.show();
-    dialog.exec();
-}
+    dialog.setWindowTitle(tr("配置百度 API"));
+    dialog.setFixedSize(440, 200);
+    UiTheme::applyWindowsTitlebarStyle(&dialog);
 
-void MainWindow::configureOcr() {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("OCR 设置"));
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *local = new QComboBox(&dialog);
-    auto *enhancement = new QComboBox(&dialog);
-    enhancement->addItem(tr("不使用"), "");
-    for (const auto &info : Ocr::backends()) {
-        auto *combo = info.remote ? enhancement : local;
-        combo->addItem(info.name + (info.implemented ? QString{} : tr("（预留）")), info.id);
-    }
-    const auto select = [](QComboBox *combo, const std::string &id) {
-        const auto value = QString::fromStdString(id);
-        auto index = combo->findData(value);
-        if (index < 0) {
-            combo->addItem(tr("未知后端（%1）").arg(value), value);
-            index = combo->count() - 1;
-        }
-        combo->setCurrentIndex(index);
-    };
-    select(local, Settings::OCR_BACKEND);
-    select(enhancement, Settings::OCR_ENHANCEMENT_BACKEND);
-    for (auto *combo : {local, enhancement}) {
-        const auto title = combo == local ? tr("本地 OCR：") : tr("手动 API 增强：");
-        auto *label = new QLabel(title, &dialog);
-        label->setBuddy(combo);
-        combo->setAccessibleName(title);
-        layout->addWidget(label);
-        layout->addWidget(combo);
-    }
-    auto *status = new QLabel(&dialog);
-    status->setWordWrap(true);
-    layout->addWidget(status);
-    const auto updateStatus = [=] {
-        QStringList descriptions;
-        for (auto *combo : {local, enhancement}) {
-            const auto id = combo->currentData().toString();
-            if (id.isEmpty())
-                continue;
-            const auto *info = Ocr::backendInfo(id);
-            descriptions << (info ? info->name + "：" + info->description : tr("未知 OCR 后端：%1").arg(id));
-        }
-        status->setText(descriptions.join('\n'));
-    };
-    connect(local, &QComboBox::currentIndexChanged, &dialog, updateStatus);
-    connect(enhancement, &QComboBox::currentIndexChanged, &dialog, updateStatus);
-    updateStatus();
-    auto *note = new QLabel(tr("当前 C++ 后端均为预留，截图仍仅预览和保存。选择不会安装模型或发出请求；API 增强仅供手动使用，不自动上传或回退。"), &dialog);
-    note->setWordWrap(true);
-    layout->addWidget(note);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Save)->setText(tr("保存"));
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        auto settings = Settings::data;
-        settings["OCR_BACKEND"] = local->currentData().toString().toStdString();
-        settings["OCR_ENHANCEMENT_BACKEND"] = enhancement->currentData().toString().toStdString();
-        if (!Settings::save_settings(settings)) {
-            QMessageBox::warning(&dialog, tr("保存失败"), tr("无法写入 OCR 设置，请检查配置文件路径和权限。"));
-            return;
-        }
-        Settings::OCR_BACKEND = settings["OCR_BACKEND"];
-        Settings::OCR_ENHANCEMENT_BACKEND = settings["OCR_ENHANCEMENT_BACKEND"];
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(24, 20, 24, 18);
+    root->setSpacing(12);
+
+    auto *form = new QFormLayout();
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
+    auto *idEdit = new QLineEdit(&dialog);
+    idEdit->setText(QString::fromStdString(_BAIDU_APPID));
+    auto *keyEdit = new QLineEdit(&dialog);
+    keyEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    keyEdit->setText(QString::fromStdString(_BAIDU_KEY));
+    form->addRow(tr("百度 App ID"), idEdit);
+    form->addRow(tr("百度密钥"), keyEdit);
+    root->addLayout(form);
+    root->addStretch();
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch();
+    auto *cancelBtn = new QPushButton(tr("取消"), &dialog);
+    connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+    auto *saveBtn = new QPushButton(tr("保存"), &dialog);
+    saveBtn->setProperty("primary", true);
+    connect(saveBtn, &QPushButton::clicked, &dialog, [&] {
+        SET_BAIDU_APPID(idEdit->text().trimmed().toStdString());
+        SET_BAIDU_KEY(keyEdit->text().trimmed().toStdString());
+        baiduEngine_->setAPI();
+        WRITE_SETTINGS();
         dialog.accept();
     });
-    layout->addWidget(buttons);
-    dialog.resize(540, 380);
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(saveBtn);
+    root->addLayout(btnRow);
     dialog.exec();
 }
 
-void MainWindow::updateWindow() {
-    SET_HIDE_INPUT_FLAG(ui->hideInputCheckBox->isChecked());
-    if (ui->modeBox->currentIndex() == 0) {
-        ui->statusEN->show();
-        ui->statusZH->hide();
-        ui->outputZH->show();
-        ui->inputZH->hide();
-        ui->outputEN->hide();
-        if (!_HIDE_INPUT_FLAG) {
-            ui->inputEN->show();
-        } else {
-            ui->inputEN->hide();
-        }
-    } else if (ui->modeBox->currentIndex() == 1) {
-        ui->statusEN->hide();
-        ui->statusZH->show();
-        ui->outputZH->hide();
-        ui->inputEN->hide();
-        ui->outputEN->show();
-        if (!_HIDE_INPUT_FLAG) {
-            ui->inputZH->show();
-        } else {
-            ui->inputZH->hide();
-        }
-    } else {
-        ui->statusEN->show();
-        ui->outputZH->show();
-        ui->outputEN->show();
-        if (!_HIDE_INPUT_FLAG) {
-            ui->inputZH->show();
-            ui->inputEN->show();
-        } else {
-            ui->inputZH->hide();
-            ui->inputEN->hide();
-        }
+void MainWindow::setFontZH() {
+    bool ok = false;
+    const QFont font = QFontDialog::getFont(&ok, cardEn2Zh_->outputView->font(), this, tr("选择中文字体"));
+    if (ok) {
+        cardZh2En_->inputEdit->setFont(font);
+        cardEn2Zh_->outputView->setFont(font);
+        cardEn2Zh_->outputView->document()->setDefaultFont(font);
     }
 }
-void MainWindow::setCursorFormat(QTextCursor *cursor) {
-    cursor->movePosition(QTextCursor::Start);
-    auto block_format = QTextBlockFormat();
-    block_format.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
-    cursor->setBlockFormat(block_format);
-}
 
-void MainWindow::check_proxy() {
-    std::string proxy = BasicEngine::getProxy();
-    // using QMessageBox to show the proxy
-    QMessageBox::information(this, "Proxy", QString(proxy.c_str()));
-}
-
-void MainWindow::set_proxy() {
-    // using QDialog to set the proxy
-    QDialog dialog(this);
-    dialog.setWindowTitle("设置代理");
-    dialog.resize(200, 200);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *proxyEdit = new QLineEdit(&dialog);
-    auto *portEdit = new QLineEdit(&dialog);
-    auto *proxyLabel = new QLabel("代理地址", &dialog);
-    auto *portLabel = new QLabel("端口", &dialog);
-    auto *button = new QPushButton("确定", &dialog);
-    layout->addWidget(proxyLabel);
-    layout->addWidget(proxyEdit);
-    layout->addWidget(portLabel);
-    layout->addWidget(portEdit);
-    layout->addWidget(button);
-    QObject::connect(button, &QPushButton::clicked, [&](){
-        std::string proxy = proxyEdit->text().toStdString();
-        int port = portEdit->text().toInt();
-        BasicEngine::setProxy(proxy, port, false);
-        dialog.close();
-    });
-    dialog.show();
-    dialog.exec();
+void MainWindow::setFontEN() {
+    bool ok = false;
+    const QFont font = QFontDialog::getFont(&ok, cardEn2Zh_->inputEdit->font(), this, tr("选择英文字体"));
+    if (ok) {
+        cardEn2Zh_->inputEdit->setFont(font);
+        cardZh2En_->outputView->setFont(font);
+        cardZh2En_->outputView->document()->setDefaultFont(font);
+    }
 }
 
 void MainWindow::about() {
-    QMessageBox::about(this, "About",
-                             "<p style='font-family: Arial, Simsun; font-size: 16px'>不太全能的翻译(not powerful translator)3.1.0</p>"
-                             "<p style='font-family: Arial, Simsun; font-size: 16px'>暂无任何许可证</p>"
-                             "<p style='font-family: Arial, Simsun; font-size: 16px'>作者：brilliantrough/pezayo</p>"
-                             "<p style='font-family: Arial, Simsun; font-size: 16px'>速速去github给我点个star吧</p>");
+    QMessageBox::about(
+        this,
+        tr("关于"),
+        tr("<p style='font-size: 14px; font-weight: 700;'>不太全能的翻译 (Not Powerful Translator) v%1</p>"
+           "<p style='font-size: 13px; color: #52525b;'>C++ / Qt 6 原生轻量桌面翻译与查词工具</p>"
+           "<p style='font-size: 13px; color: #52525b;'>作者：brilliantrough / pezayo</p>")
+            .arg(QStringLiteral(NPT_VERSION_STR)));
 }
 
 void MainWindow::openManual() {
-    QDesktopServices::openUrl(QUrl("https://github.com/brilliantrough/not-powerful-translator"));
-}
-
-void MainWindow::minimalListMode() {
-    SET_MINIMAL_FLAG(ui->actionMinimalist_Mode->isChecked());
-    if (_MINIMAL_FLAG){
-        ui->display_widget->hide();
-        ui->func_widget->hide();
-    }
-    else {
-        ui->display_widget->show();
-        ui->func_widget->show();
-    }
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/%1/%2")
+        .arg(QStringLiteral(NPT_GITHUB_OWNER), QStringLiteral(NPT_GITHUB_REPO))));
 }

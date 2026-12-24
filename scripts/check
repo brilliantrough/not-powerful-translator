@@ -37,6 +37,7 @@ cmake -S apps/cpp -B build/check -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$QT_PREFIX"
 cmake --build build/check --parallel 4
+QT_QPA_PLATFORM=offscreen ./build/check/npt_cpp_tests
 
 printf '%s\n' \
     'PASS: offline checks' \
