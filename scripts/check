@@ -1,0 +1,43 @@
+#!/bin/sh
+# 统一离线工程门禁：静态边界、仓库卫生、Python 离线契约与 C++ Release 构建。
+set -eu
+cd "$(dirname "$0")/.."
+
+QT_PREFIX="${QT_PREFIX:-$HOME/Qt/6.12.0/gcc_64}"
+PY_VENV="apps/python/.venv/bin/python"
+
+printf '%s\n' '== Source and static checks =='
+python3 -I scripts/checks/check_boundaries.py
+python3 -I scripts/checks/check_repo_hygiene.py
+
+if command -v ruff >/dev/null 2>&1; then
+    ruff check --isolated --select E9,F63,F7,F82 apps/python \
+        --exclude 'apps/python/.venv,apps/python/mainwindow_ui.py,apps/python/icon_rc.py'
+    ruff check --isolated --select E4,E7,E9,F scripts tests
+else
+    printf '%s\n' 'ERROR: ruff 未安装，无法执行 Python 静态检查' >&2
+    exit 1
+fi
+
+python3 -I -m unittest discover -s tests/checks -p 'test_*.py' -v
+
+printf '%s\n' '== Python offline contracts =='
+if [ ! -x "$PY_VENV" ]; then
+    printf '%s\n' "ERROR: 缺少 $PY_VENV，请先按 apps/python/README.md 创建虚拟环境" >&2
+    exit 1
+fi
+QT_QPA_PLATFORM=offscreen "$PY_VENV" -m unittest discover -s tests/python -p 'test_*.py' -v
+
+printf '%s\n' '== C++ Release build =='
+if [ ! -d "$QT_PREFIX" ]; then
+    printf '%s\n' "ERROR: 未找到 Qt 6.12 SDK 目录 $QT_PREFIX（可通过 QT_PREFIX 指定）" >&2
+    exit 1
+fi
+cmake -S apps/cpp -B build/check -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$QT_PREFIX"
+cmake --build build/check --parallel 4
+
+printf '%s\n' \
+    'PASS: offline checks' \
+    'SKIP: Win11 MSVC/mixed-DPI/HDR, native Wayland portal/selection, real global hotkeys, online translation APIs, and installer packaging'

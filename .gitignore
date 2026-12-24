@@ -24,3 +24,8 @@ test-pyd
 settings.json*
 icon_rc.py
 mainwindow_ui.py
+.venv/
+.ruff_cache/
+build-*/
+screenshot_image/
+aqtinstall.log
