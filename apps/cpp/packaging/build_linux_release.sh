@@ -151,13 +151,13 @@ X-KDE-Shortcuts=Alt+D
 EOF
 
 if command -v convert >/dev/null 2>&1; then
-    convert "$CPP_DIR/candy.ico" -thumbnail 256x256 -alpha on -background none -flatten \
+    convert "$CPP_DIR/assets/candy.ico" -thumbnail 256x256 -alpha on -background none -flatten \
         "$APPDIR/not-powerful-translator.png"
 elif command -v magick >/dev/null 2>&1; then
-    magick "$CPP_DIR/candy.ico" -thumbnail 256x256 -alpha on -background none -flatten \
+    magick "$CPP_DIR/assets/candy.ico" -thumbnail 256x256 -alpha on -background none -flatten \
         "$APPDIR/not-powerful-translator.png"
 else
-    python3 - "$CPP_DIR/candy.ico" "$APPDIR/not-powerful-translator.png" <<'PY'
+    python3 - "$CPP_DIR/assets/candy.ico" "$APPDIR/not-powerful-translator.png" <<'PY'
 import struct, sys
 data = open(sys.argv[1], "rb").read()
 count = struct.unpack_from("<H", data, 4)[0]

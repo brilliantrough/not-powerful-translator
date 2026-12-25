@@ -122,8 +122,7 @@ Linux：
 ```bash
 uv venv --python 3.13 apps/python/.venv
 uv pip install --python apps/python/.venv/bin/python -r apps/python/requirements.txt
-apps/python/.venv/bin/pyside6-uic apps/python/mainwindow.ui -o apps/python/mainwindow_ui.py
-apps/python/.venv/bin/pyside6-rcc apps/python/icon.qrc -o apps/python/icon_rc.py
+apps/python/.venv/bin/pyside6-rcc apps/python/assets/resources.qrc -o apps/python/assets/resources_rc.py
 apps/python/.venv/bin/python apps/python/main.py
 ```
 
@@ -132,8 +131,7 @@ Windows PowerShell：
 ```powershell
 uv venv --python 3.13 apps/python/.venv
 uv pip install --python apps/python/.venv/Scripts/python.exe -r apps/python/requirements.txt
-apps/python/.venv/Scripts/pyside6-uic.exe apps/python/mainwindow.ui -o apps/python/mainwindow_ui.py
-apps/python/.venv/Scripts/pyside6-rcc.exe apps/python/icon.qrc -o apps/python/icon_rc.py
+apps/python/.venv/Scripts/pyside6-rcc.exe apps/python/assets/resources.qrc -o apps/python/assets/resources_rc.py
 apps/python/.venv/Scripts/python.exe apps/python/main.py
 ```
 

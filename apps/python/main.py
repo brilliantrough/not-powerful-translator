@@ -1,14 +1,13 @@
-r'''
-Author: brilliantrough pzyinnju@163.com
-Date: 2024-02-29 02:29:49
-LastEditors: brilliantrough pzyinnju@163.com
-LastEditTime: 2024-02-29 02:30:35
-FilePath: \not-powerful-translator\main.py
-Description: 
+"""Not Powerful Translator (Python / PySide6 6.12) entry point."""
 
-Copyright (c) 2024 by {brilliantrough pzyinnju@163.com}, All Rights Reserved. 
-'''
-from mainwindow import main
+from pathlib import Path
+import sys
+
+_APP_ROOT = str(Path(__file__).resolve().parent)
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from ui.main_window import main  # noqa: E402
 
 if __name__ == "__main__":
     main()

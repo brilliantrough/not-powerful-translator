@@ -1,12 +1,13 @@
-#include "AppInstance.h"
-#include "DictEngine.h"
-#include "MarkdownRenderer.h"
-#include "Ocr/OcrBackend.h"
-#include "Settings.h"
-#include "TransEngine/BasicEngine.h"
-#include "TransEngine/OpenAIEngine.h"
-#include "UiTheme.h"
-#include "UpdateManager.h"
+#include "app/AppInstance.h"
+#include "core/DictEngine.h"
+#include "core/MarkdownRenderer.h"
+#include "core/ocr/OcrBackend.h"
+#include "app/Settings.h"
+#include "core/engines/BasicEngine.h"
+#include "core/engines/EngineRegistry.h"
+#include "core/engines/OpenAIEngine.h"
+#include "ui/UiTheme.h"
+#include "app/UpdateManager.h"
 
 #include <QApplication>
 #include <QDir>
@@ -274,6 +275,26 @@ int main(int argc, char *argv[]) {
     CHECK(generalPrompt != webPrompt && generalPrompt.contains("Markdown"), "general preset distinct");
     CHECK(OpenAIEngine::buildSystemPrompt("en", "custom", "MY PROMPT") == "MY PROMPT", "custom preset honored");
     CHECK(OpenAIEngine::buildSystemPrompt("en", "custom", "   ") == webPrompt, "empty custom falls back to web_academic");
+
+    const QStringList engIds = Engines::availableIds();
+    CHECK(engIds == QStringList({"Google", "OpenAI", "Baidu"}), "engine registry ids match expected catalog");
+    CHECK(Engines::findById("ChatGPT") != nullptr && Engines::findById("ChatGPT")->id == "OpenAI",
+          "legacy ChatGPT engine name resolves to OpenAI");
+    CHECK(Engines::createById("Google") != nullptr && Engines::createById("unknown") != nullptr,
+          "engine registry creates valid instance with safe default fallback");
+    const std::string savedOpenAiKey = Settings::OPENAI_API_KEY;
+    const std::string savedBaiduId = Settings::BAIDU_APPID;
+    const std::string savedBaiduKey = Settings::BAIDU_KEY;
+    Settings::OPENAI_API_KEY = "sk-xxxxxxx";
+    CHECK(!Engines::findById("OpenAI")->hasCredentials(), "placeholder OpenAI key rejected by registry");
+    Settings::OPENAI_API_KEY = "   ";
+    CHECK(!Engines::findById("OpenAI")->hasCredentials(), "blank OpenAI key rejected by registry");
+    Settings::BAIDU_APPID = "   ";
+    Settings::BAIDU_KEY = "key";
+    CHECK(!Engines::findById("Baidu")->hasCredentials(), "blank Baidu appid rejected by registry");
+    Settings::OPENAI_API_KEY = savedOpenAiKey;
+    Settings::BAIDU_APPID = savedBaiduId;
+    Settings::BAIDU_KEY = savedBaiduKey;
 
     std::cout << "PASS: all C++ offline contract checks" << std::endl;
     return 0;

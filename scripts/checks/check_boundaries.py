@@ -1,8 +1,9 @@
-"""检查双应用架构、SDK、平台隔离与 OCR 目录同步边界。"""
+"""检查双应用 5 层架构、命名规范、依赖方向、SDK 边界、平台隔离、桌面安全（D-001）与 OCR 目录同步。"""
 
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -10,29 +11,34 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 PY_SKIP_DIRS = {".venv", "__pycache__"}
-PY_GENERATED = {"mainwindow_ui.py", "icon_rc.py"}
+PY_GENERATED = {"mainwindow_ui.py", "icon_rc.py", "resources_rc.py"}
 PY_FORBIDDEN_IMPORTS = {
     "PyQt5": "Python 应用已锁定 PySide6 6.12，禁止回退或混入 PyQt5。",
     "requests": "HTTP/SSE 已统一使用 Qt Network，禁止重新引入 requests。",
 }
 PY_CAPTURE_FILES = {
-    "apps/python/utils/sst/capture.py",
-    "apps/python/utils/sst/portal.py",
+    "apps/python/desktop/capture.py",
+    "apps/python/desktop/portal.py",
 }
-PY_CAPTURE_FORBIDDEN = {"OCR", "trans_engine", "pytesseract", "PIL"}
+PY_CAPTURE_FORBIDDEN = {"ocr", "OCR", "engines", "trans_engine", "pytesseract", "PIL"}
+PY_SELECTION_FILES = {
+    "apps/python/desktop/selection_listener.py",
+    "apps/python/desktop/win_selection.py",
+}
+PY_ALLOWED_TOP_DIRS = {"app", "assets", "core", "desktop", "ui"}
+PY_CORE_FORBIDDEN_HEADS = {"ui", "desktop"}
 
+CPP_ALLOWED_LAYERS = {"app", "core", "platform", "ui"}
 CPP_WINDOWS_ONLY = {
-    "apps/cpp/src/mouse_selection/MouseSelection.cpp",
-    "apps/cpp/include/mouse_selection/EncodeConvert.h",
-    "apps/cpp/src/mouse_selection/EncodeConvert.cpp",
+    "apps/cpp/src/platform/selection/MouseSelectionWin.cpp",
 }
-CPP_LEGACY_UNBUILT_PREFIXES = (
-    "apps/cpp/src/ScreenShot/ScreenShot_main/",
-    "apps/cpp/src/TransEngine/test/",
+CPP_GENERATED_PREFIXES = (
+    "apps/cpp/src/platform/selection/wayland/",
 )
-CPP_LEGACY_UNBUILT_FILES = {
-    "apps/cpp/src/mouse_selection/ms-main.cpp",
-}
+
+SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+PASCAL_CASE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
+
 CMAKE_FORBIDDEN_PATTERNS = (
     (re.compile(r"\b(?:cpr|libcurl|CURL)\b", re.IGNORECASE), "C++ 网络层已迁移到 Qt6::Network，禁止重新引入 CPR/libcurl。"),
     (re.compile(r"(?:/home/|/Users/|(?<![A-Za-z0-9_])[A-Za-z]:[/\\])"), "CMakeLists.txt 禁止硬编码本机绝对路径，请使用 CMAKE_PREFIX_PATH 或系统查找。"),
@@ -45,6 +51,7 @@ CPP_ELSE_RE = re.compile(r"^\s*#\s*(?:else|elif)\b")
 CPP_ENDIF_RE = re.compile(r"^\s*#\s*endif\b")
 CPP_WIN_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]windows\.h[>"]', re.IGNORECASE)
 CPP_FORBIDDEN_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"](?:cpr|curl)/', re.IGNORECASE)
+CPP_LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
 CPP_SPLIT_SENDINPUT_SLEEP_RE = re.compile(
     r"\bSendInput\s*\([^;]*;[^}]*?\b(?:Sleep|sleep_for|msleep)\s*\([^;]*;[^}]*?\bSendInput\s*\(",
     re.DOTALL,
@@ -87,50 +94,35 @@ def _iter_python_files(root: Path):
         yield path
 
 
-def _check_python_imports(root: Path) -> list[str]:
+def _check_python_layout_and_naming(root: Path) -> list[str]:
+    py_root = root / "apps" / "python"
+    if not py_root.is_dir():
+        return []
     errors: list[str] = []
-    for path in _iter_python_files(root):
+
+    for path in sorted(py_root.rglob("*")):
+        rel_parts = path.relative_to(py_root).parts
+        if any(part in PY_SKIP_DIRS for part in rel_parts):
+            continue
         rel = path.relative_to(root).as_posix()
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        except SyntaxError as exc:
-            errors.append(f"{rel}:{exc.lineno or 1}: Python 语法错误（{exc.msg}）")
+
+        if path.is_dir():
+            if len(rel_parts) == 1 and rel_parts[0] not in PY_ALLOWED_TOP_DIRS:
+                errors.append(
+                    f"{rel}: Python 顶层目录须属于 5 层架构（{', '.join(sorted(PY_ALLOWED_TOP_DIRS))}）。"
+                )
+            if not SNAKE_CASE_RE.match(path.name):
+                errors.append(f"{rel}: Python 目录名须使用全小写 snake_case。")
             continue
 
-        is_capture = rel in PY_CAPTURE_FILES
-        for node in ast.walk(tree):
-            modules: list[str] = []
-            if isinstance(node, ast.Import):
-                modules = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.module:
-                    modules.append(node.module)
-                if node.level > 0:
-                    modules.extend(alias.name for alias in node.names if alias.name != "*")
-            else:
-                continue
-
-            for mod in modules:
-                parts = [p for p in mod.split(".") if p]
-                if not parts:
-                    continue
-                head = parts[0]
-                if head in PY_FORBIDDEN_IMPORTS:
-                    errors.append(f"{rel}:{node.lineno}: 禁止导入 `{head}` — {PY_FORBIDDEN_IMPORTS[head]}")
-                if is_capture:
-                    hit = next((p for p in parts if p in PY_CAPTURE_FORBIDDEN), None)
-                    if hit:
-                        errors.append(
-                            f"{rel}:{node.lineno}: 截图层禁止依赖 `{hit}`；"
-                            "capture/portal 仅负责取图，OCR 与翻译编排留在 Screenshot.py / OCR/。"
-                        )
-                if rel == "apps/python/mouse_listen.py" and head == "pyperclip":
-                    errors.append(
-                        f"{rel}:{node.lineno}: 划词监听禁止使用 `pyperclip`（纯文本恢复会销毁用户剪贴板中的图片/文件/富文本）；"
-                        "Windows 请走 UIA + 多格式剪贴板快照，Linux 走原生主选区。"
-                    )
-
-        errors.extend(_check_python_modifier_sleep(tree, rel))
+        if path.suffix.lower() == ".ui":
+            errors.append(f"{rel}: 禁止残留废弃 Qt Designer .ui 文件（界面统一由代码构建）。")
+        if len(rel_parts) == 1 and path.suffix.lower() in {".svg", ".ico"}:
+            errors.append(f"{rel}: 图标资源禁止散落根目录，请放入 apps/python/assets/。")
+        if path.suffix == ".py" and path.name not in PY_GENERATED:
+            stem = path.stem
+            if stem != "__init__" and not SNAKE_CASE_RE.match(stem):
+                errors.append(f"{rel}: Python 模块名须遵守 PEP 8 全小写 snake_case（禁止空格、驼峰或大写）。")
     return errors
 
 
@@ -194,18 +186,142 @@ def _check_python_modifier_sleep(tree: ast.AST, rel: str) -> list[str]:
     return errors
 
 
+def _check_python_imports(root: Path) -> list[str]:
+    errors: list[str] = []
+    for path in _iter_python_files(root):
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError as exc:
+            errors.append(f"{rel}:{exc.lineno or 1}: Python 语法错误（{exc.msg}）")
+            continue
+
+        is_capture = rel in PY_CAPTURE_FILES
+        is_selection = rel in PY_SELECTION_FILES
+        is_core = rel.startswith("apps/python/core/")
+
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    modules.append(node.module)
+                if node.level > 0:
+                    modules.extend(alias.name for alias in node.names if alias.name != "*")
+            else:
+                continue
+
+            for mod in modules:
+                parts = [p for p in mod.split(".") if p]
+                if not parts:
+                    continue
+                head = parts[0]
+                if head in PY_FORBIDDEN_IMPORTS:
+                    errors.append(f"{rel}:{node.lineno}: 禁止导入 `{head}` — {PY_FORBIDDEN_IMPORTS[head]}")
+                if is_capture:
+                    hit = next((p for p in parts if p in PY_CAPTURE_FORBIDDEN), None)
+                    if hit:
+                        errors.append(
+                            f"{rel}:{node.lineno}: 截图层禁止依赖 `{hit}`；"
+                            "desktop/capture 与 desktop/portal 仅负责取图，OCR 与翻译编排留在 app/screenshot_tool.py。"
+                        )
+                if is_core and head in PY_CORE_FORBIDDEN_HEADS:
+                    errors.append(
+                        f"{rel}:{node.lineno}: `core/` 纯业务层禁止反向依赖 `{head}`，请保持单向依赖流。"
+                    )
+                if is_selection and head == "pyperclip":
+                    errors.append(
+                        f"{rel}:{node.lineno}: 划词监听禁止使用 `pyperclip`（纯文本恢复会销毁用户剪贴板中的图片/文件/富文本）；"
+                        "Windows 请走 UIA + 多格式剪贴板快照，Linux 走原生主选区。"
+                    )
+
+        errors.extend(_check_python_modifier_sleep(tree, rel))
+    return errors
+
+
 def _check_cpp_cmake(root: Path) -> list[str]:
     cmake_path = root / "apps" / "cpp" / "CMakeLists.txt"
     if not cmake_path.is_file():
         return []
     errors: list[str] = []
     rel = cmake_path.relative_to(root).as_posix()
+    clean_lines: list[str] = []
     for lineno, raw in enumerate(cmake_path.read_text(encoding="utf-8").splitlines(), 1):
         code = _strip_cmake_comment(raw)
+        clean_lines.append(code)
         for pattern, reason in CMAKE_FORBIDDEN_PATTERNS:
             if pattern.search(code):
                 errors.append(f"{rel}:{lineno}: {reason}")
+
+    cmake_text = "\n".join(clean_lines)
+    src_root = root / "apps" / "cpp" / "src"
+    if src_root.is_dir():
+        for path in sorted(src_root.rglob("*.cpp")):
+            sub = path.relative_to(root / "apps" / "cpp").as_posix()
+            if sub not in cmake_text:
+                errors.append(
+                    f"apps/cpp/{sub}: 该 C++ 源文件未登记在 apps/cpp/CMakeLists.txt 中，禁止残留孤立/未构建源码。"
+                )
     return errors
+
+
+def _check_cpp_layout_and_naming(root: Path) -> list[str]:
+    cpp_root = root / "apps" / "cpp"
+    if not cpp_root.is_dir():
+        return []
+    errors: list[str] = []
+
+    for path in sorted(cpp_root.rglob("*")):
+        rel_parts = path.relative_to(cpp_root).parts
+        rel = path.relative_to(root).as_posix()
+        if any(rel.startswith(prefix) for prefix in CPP_GENERATED_PREFIXES):
+            continue
+
+        if path.is_file() and path.suffix.lower() == ".ui":
+            errors.append(f"{rel}: 禁止残留废弃 Qt Designer .ui 文件（界面统一由代码构建）。")
+        if path.is_file() and len(rel_parts) == 1 and path.suffix.lower() in {".svg", ".ico"}:
+            errors.append(f"{rel}: 图标资源禁止散落根目录，请放入 apps/cpp/assets/。")
+
+        if rel_parts[0] not in {"include", "src"}:
+            continue
+
+        sub_parts = rel_parts[1:]
+        if not sub_parts:
+            continue
+
+        if path.is_dir():
+            if len(sub_parts) == 1 and sub_parts[0] not in CPP_ALLOWED_LAYERS:
+                errors.append(
+                    f"{rel}: C++ {rel_parts[0]}/ 顶层目录须属于 4 层代码域（{', '.join(sorted(CPP_ALLOWED_LAYERS))}）。"
+                )
+            if not SNAKE_CASE_RE.match(path.name):
+                errors.append(f"{rel}: C++ 目录名须使用全小写 snake_case。")
+            continue
+
+        if rel_parts[0] == "include":
+            if path.suffix.lower() in {".cpp", ".cc", ".c"}:
+                errors.append(f"{rel}: `include/` 严禁放置实现文件，请移至对应的 `src/` 镜像目录。")
+            elif path.suffix.lower() in {".h", ".hpp"}:
+                if len(sub_parts) < 2:
+                    errors.append(f"{rel}: 头文件禁止平铺在 include/ 根目录，请归入 app/core/platform/ui 子层。")
+                if not PASCAL_CASE_RE.match(path.stem):
+                    errors.append(f"{rel}: C++ 头文件须使用 PascalCase 命名。")
+        elif rel_parts[0] == "src":
+            if path.suffix.lower() in {".h", ".hpp"}:
+                errors.append(f"{rel}: 头文件须放入 `include/` 镜像目录，禁止与实现混放在 `src/`（生成协议除外）。")
+            elif path.suffix.lower() in {".cpp", ".cc"}:
+                if rel != "apps/cpp/src/main.cpp":
+                    if len(sub_parts) < 2:
+                        errors.append(f"{rel}: 除 src/main.cpp 外，实现文件须归入 app/core/platform/ui 子层。")
+                    if not PASCAL_CASE_RE.match(path.stem):
+                        errors.append(f"{rel}: C++ 实现文件须使用 PascalCase 命名。")
+    return errors
+
+
+def _strip_cpp_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return re.sub(r"//[^\n]*", "", text)
 
 
 def _check_cpp_sources(root: Path) -> list[str]:
@@ -217,11 +333,15 @@ def _check_cpp_sources(root: Path) -> list[str]:
         if not path.is_file() or path.suffix.lower() not in {".h", ".hpp", ".cpp", ".cc"}:
             continue
         rel = path.relative_to(root).as_posix()
-        if rel in CPP_LEGACY_UNBUILT_FILES or rel.startswith(CPP_LEGACY_UNBUILT_PREFIXES):
+        if any(rel.startswith(prefix) for prefix in CPP_GENERATED_PREFIXES):
             continue
         win_only = rel in CPP_WINDOWS_ONLY
+        is_core = rel.startswith(("apps/cpp/include/core/", "apps/cpp/src/core/"))
+        is_capture = rel.startswith(("apps/cpp/include/platform/capture/", "apps/cpp/src/platform/capture/"))
         guard_stack: list[bool] = []
-        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        raw_text = path.read_text(encoding="utf-8", errors="replace")
+
+        for lineno, line in enumerate(raw_text.splitlines(), 1):
             if CPP_IF_RE.match(line):
                 guard_stack.append(bool(CPP_WIN_GUARD_RE.match(line)))
             elif CPP_ELSE_RE.match(line) and guard_stack:
@@ -238,8 +358,28 @@ def _check_cpp_sources(root: Path) -> list[str]:
                     f"{rel}:{lineno}: 跨平台 C++ 文件禁止无条件包含 `<Windows.h>`；"
                     "请移至 CMake `if(WIN32)` 专用源文件或放入 `#ifdef Q_OS_WIN` 分支。"
                 )
+            inc_match = CPP_LOCAL_INCLUDE_RE.match(line)
+            if inc_match:
+                raw_target = inc_match.group(1).replace("\\", "/")
+                candidates = [posixpath.normpath(raw_target)]
+                # 同时按当前文件所在 include/src 子目录归一化相对路径（如 ../ui/MainWindow.h）
+                rel_to_cpp = path.relative_to(cpp_root).as_posix()
+                if rel_to_cpp.startswith(("include/", "src/")):
+                    sub_dir = posixpath.dirname(rel_to_cpp.split("/", 1)[1])
+                    candidates.append(posixpath.normpath(posixpath.join(sub_dir, raw_target)))
+                for target in candidates:
+                    if is_core and (target.startswith(("ui/", "platform/")) or "/ui/" in target or "/platform/" in target):
+                        errors.append(
+                            f"{rel}:{lineno}: `core/` 纯业务层禁止反向包含 `{raw_target}`，请保持单向依赖流。"
+                        )
+                        break
+                    if is_capture and (target.startswith(("core/ocr/", "core/engines/")) or "/core/ocr/" in target or "/core/engines/" in target):
+                        errors.append(
+                            f"{rel}:{lineno}: 截图取图层禁止依赖 `{raw_target}`。"
+                        )
+                        break
 
-        stripped = _strip_cpp_comments(path.read_text(encoding="utf-8", errors="replace"))
+        stripped = _strip_cpp_comments(raw_text)
         if CPP_GETKEYSTATE_LBUTTON_RE.search(stripped):
             errors.append(
                 f"{rel}: 禁止使用线程局部 `GetKeyState(VK_LBUTTON)` 检测全局划词状态；"
@@ -299,11 +439,6 @@ def _parse_python_ocr_backends(path: Path) -> list[tuple[str, bool]]:
     raise ValueError("未找到 BACKENDS 定义")
 
 
-def _strip_cpp_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    return re.sub(r"//[^\n]*", "", text)
-
-
 def _parse_cpp_ocr_backends(path: Path) -> list[tuple[str, bool]]:
     text = _strip_cpp_comments(path.read_text(encoding="utf-8"))
     match = re.search(r"items\s*=\s*\{(.*?)\};", text, flags=re.DOTALL)
@@ -322,23 +457,23 @@ def _parse_cpp_ocr_backends(path: Path) -> list[tuple[str, bool]]:
 def _check_ocr_catalog_parity(root: Path) -> list[str]:
     if not (root / "apps" / "python").is_dir() or not (root / "apps" / "cpp").is_dir():
         return []
-    py_path = root / "apps" / "python" / "utils" / "sst" / "OCR" / "backends.py"
-    cpp_path = root / "apps" / "cpp" / "src" / "Ocr" / "OcrBackend.cpp"
+    py_path = root / "apps" / "python" / "core" / "ocr" / "backends.py"
+    cpp_path = root / "apps" / "cpp" / "src" / "core" / "ocr" / "OcrBackend.cpp"
     if not py_path.is_file() or not cpp_path.is_file():
-        return ["双应用目录同时存在时，缺少 OCR 后端目录文件（backends.py 或 OcrBackend.cpp）。"]
+        return ["双应用目录同时存在时，缺少 OCR 后端目录文件（core/ocr/backends.py 或 src/core/ocr/OcrBackend.cpp）。"]
     errors: list[str] = []
     try:
         py_items = _parse_python_ocr_backends(py_path)
     except ValueError as exc:
-        return [f"apps/python/utils/sst/OCR/backends.py:1: {exc}"]
+        return [f"apps/python/core/ocr/backends.py:1: {exc}"]
     try:
         cpp_items = _parse_cpp_ocr_backends(cpp_path)
     except ValueError as exc:
-        return [f"apps/cpp/src/Ocr/OcrBackend.cpp:1: {exc}"]
+        return [f"apps/cpp/src/core/ocr/OcrBackend.cpp:1: {exc}"]
 
     if py_items != cpp_items:
         errors.append(
-            "apps/python/utils/sst/OCR/backends.py 与 apps/cpp/src/Ocr/OcrBackend.cpp 的 OCR 后端目录不一致："
+            "apps/python/core/ocr/backends.py 与 apps/cpp/src/core/ocr/OcrBackend.cpp 的 OCR 后端目录不一致："
             f"Python={py_items}，C++={cpp_items}；双应用须保持相同后端 ID 顺序与 local/remote 属性。"
         )
     return errors
@@ -346,8 +481,10 @@ def _check_ocr_catalog_parity(root: Path) -> list[str]:
 
 def check_repo(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
+    errors.extend(_check_python_layout_and_naming(root))
     errors.extend(_check_python_imports(root))
     errors.extend(_check_cpp_cmake(root))
+    errors.extend(_check_cpp_layout_and_naming(root))
     errors.extend(_check_cpp_sources(root))
     errors.extend(_check_ocr_catalog_parity(root))
     return errors

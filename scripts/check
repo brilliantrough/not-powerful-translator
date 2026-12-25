@@ -12,7 +12,7 @@ python3 -I scripts/checks/check_repo_hygiene.py
 
 if command -v ruff >/dev/null 2>&1; then
     ruff check --isolated --select E4,E7,E9,F apps/python \
-        --exclude 'apps/python/.venv,apps/python/mainwindow_ui.py,apps/python/icon_rc.py'
+        --exclude 'apps/python/.venv,apps/python/mainwindow_ui.py,apps/python/icon_rc.py,apps/python/assets/resources_rc.py'
     ruff check --isolated --select E4,E7,E9,F scripts tests
 else
     printf '%s\n' 'ERROR: ruff 未安装，无法执行 Python 静态检查' >&2

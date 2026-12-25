@@ -27,8 +27,8 @@ class BoundaryCheckerTests(unittest.TestCase):
     def test_rejects_pyqt5_and_requests_imports(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write(root / "apps/python/bad_ui.py", "from PyQt5.QtWidgets import QWidget\n")
-            _write(root / "apps/python/bad_http.py", "import requests\n")
+            _write(root / "apps/python/ui/bad_ui.py", "from PyQt5.QtWidgets import QWidget\n")
+            _write(root / "apps/python/core/bad_http.py", "import requests\n")
             errors = check_boundaries.check_repo(root)
             self.assertTrue(any("PyQt5" in e for e in errors), errors)
             self.assertTrue(any("requests" in e for e in errors), errors)
@@ -36,19 +36,19 @@ class BoundaryCheckerTests(unittest.TestCase):
     def test_skips_generated_python_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write(root / "apps/python/mainwindow_ui.py", "from PyQt5 import QtCore\n")
-            _write(root / "apps/python/icon_rc.py", "import requests\n")
+            _write(root / "apps/python/assets/resources_rc.py", "from PyQt5 import QtCore\nimport requests\n")
             self.assertEqual(check_boundaries.check_repo(root), [])
 
-    def test_rejects_capture_coupling_to_ocr_or_trans_engine(self) -> None:
+    def test_rejects_capture_coupling_and_core_reverse_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write(root / "apps/python/utils/sst/capture.py", "from .OCR import backends\n")
-            _write(root / "apps/python/utils/sst/portal.py", "from utils.trans_engine import network\n")
+            _write(root / "apps/python/desktop/capture.py", "from core.ocr import backends\n")
+            _write(root / "apps/python/desktop/portal.py", "from core.engines import network\n")
+            _write(root / "apps/python/core/bad_core.py", "from ui.theme import make_ui_font\n")
             errors = check_boundaries.check_repo(root)
-            self.assertEqual(len(errors), 2, errors)
+            self.assertEqual(len(errors), 3, errors)
 
-    def test_rejects_cmake_cpr_and_hardcoded_paths(self) -> None:
+    def test_rejects_cmake_cpr_hardcoded_paths_and_orphan_cpp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(
@@ -59,36 +59,67 @@ class BoundaryCheckerTests(unittest.TestCase):
                 'set(QT_WIN "C:/Qt/6.12.0/msvc2022_64")\n'
                 'find_package(cpr REQUIRED)\n',
             )
+            _write(root / "apps/cpp/src/core/OrphanUnit.cpp", "void orphan() {}\n")
             errors = check_boundaries.check_repo(root)
-            self.assertEqual(len(errors), 3, errors)
+            self.assertEqual(len(errors), 4, errors)
+            self.assertTrue(any("OrphanUnit.cpp" in e for e in errors), errors)
 
     def test_cpp_windows_header_guard_and_windows_only_exception(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write(root / "apps/cpp/src/ScreenShot/ScreenShot.cpp", "#include <Windows.h>\n")
             _write(
-                root / "apps/cpp/src/TransEngine/BaiduEngine.cpp",
+                root / "apps/cpp/CMakeLists.txt",
+                "add_executable(app src/platform/capture/ScreenCapture.cpp src/core/engines/BaiduEngine.cpp "
+                "src/app/Settings.cpp src/platform/selection/MouseSelectionWin.cpp)\n",
+            )
+            _write(root / "apps/cpp/src/platform/capture/ScreenCapture.cpp", "#include <Windows.h>\n")
+            _write(
+                root / "apps/cpp/src/core/engines/BaiduEngine.cpp",
                 "#if !defined(_WIN32)\n#include <Windows.h>\n#endif\n",
             )
             _write(
-                root / "apps/cpp/include/Settings.cpp",
+                root / "apps/cpp/src/app/Settings.cpp",
                 "#ifdef Q_OS_WIN\n#include <Windows.h>\n#endif\n",
             )
-            _write(root / "apps/cpp/src/mouse_selection/MouseSelection.cpp", "#include <Windows.h>\n")
+            _write(root / "apps/cpp/src/platform/selection/MouseSelectionWin.cpp", "#include <Windows.h>\n")
             errors = check_boundaries.check_repo(root)
             self.assertEqual(len(errors), 2, errors)
-            self.assertTrue(any("ScreenShot.cpp:1" in e for e in errors), errors)
+            self.assertTrue(any("ScreenCapture.cpp:1" in e for e in errors), errors)
             self.assertTrue(any("BaiduEngine.cpp:2" in e for e in errors), errors)
+
+    def test_enforces_5_layer_naming_dual_tree_and_dependency_direction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / "apps/cpp/CMakeLists.txt", "add_executable(app src/core/bad_name.cpp src/core/BadBypass.cpp)\n")
+            _write(root / "apps/cpp/include/app/WrongImpl.cpp", "void x() {}\n")
+            _write(root / "apps/cpp/src/core/bad_name.cpp", '#include "ui/MainWindow.h"\n')
+            _write(
+                root / "apps/cpp/src/core/BadBypass.cpp",
+                '#include "../ui/MainWindow.h"\n#include <platform/GlobalHotkey.h>\n',
+            )
+            _write(root / "apps/cpp/mainwindow.ui", "<ui/>\n")
+            _write(root / "apps/python/ui/BadCamel.py", "x = 1\n")
+            _write(root / "apps/python/misc/foo.py", "x = 1\n")
+            errors = check_boundaries.check_repo(root)
+            self.assertTrue(any("WrongImpl.cpp" in e and "include/" in e for e in errors), errors)
+            self.assertTrue(any("bad_name.cpp" in e and "PascalCase" in e for e in errors), errors)
+            self.assertTrue(any("bad_name.cpp" in e and "ui/MainWindow.h" in e for e in errors), errors)
+            self.assertTrue(any("BadBypass.cpp:1" in e and "../ui/MainWindow.h" in e for e in errors), errors)
+            self.assertTrue(any("BadBypass.cpp:2" in e and "platform/GlobalHotkey.h" in e for e in errors), errors)
+            self.assertTrue(any("mainwindow.ui" in e for e in errors), errors)
+            self.assertTrue(any("BadCamel.py" in e and "snake_case" in e for e in errors), errors)
+            self.assertTrue(any("apps/python/misc" in e and "5 层架构" in e for e in errors), errors)
 
     def test_detects_ocr_catalog_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(
-                root / "apps/python/utils/sst/OCR/backends.py",
+                root / "apps/python/core/ocr/backends.py",
                 'BACKENDS = {"tesseract": BackendInfo("Tesseract", False, True, "")}\n',
             )
+            _write(root / "apps/cpp/CMakeLists.txt", "add_executable(app src/core/ocr/OcrBackend.cpp)\n")
             _write(
-                root / "apps/cpp/src/Ocr/OcrBackend.cpp",
+                root / "apps/cpp/src/core/ocr/OcrBackend.cpp",
                 'const QList<BackendInfo> &backends() {\n'
                 '  static const QList<BackendInfo> items = {\n'
                 '    {"tesseract", "Tesseract", true, false, ""},\n'
@@ -103,8 +134,9 @@ class BoundaryCheckerTests(unittest.TestCase):
     def test_rejects_desktop_hostile_ctrl_sleep_and_clipboard_clobber(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            _write(root / "apps/cpp/CMakeLists.txt", "add_executable(app src/platform/selection/MouseSelectionWin.cpp)\n")
             _write(
-                root / "apps/cpp/src/mouse_selection/MouseSelection.cpp",
+                root / "apps/cpp/src/platform/selection/MouseSelectionWin.cpp",
                 "#include <Windows.h>\n"
                 "void bad() {\n"
                 "  if (GetKeyState(VK_LBUTTON) & 0x8000) {}\n"
@@ -117,7 +149,7 @@ class BoundaryCheckerTests(unittest.TestCase):
                 "}\n",
             )
             _write(
-                root / "apps/python/mouse_listen.py",
+                root / "apps/python/desktop/selection_listener.py",
                 "import time\n"
                 "from pyperclip import copy, paste\n"
                 "def bad(kb, Key):\n"
@@ -139,8 +171,9 @@ class BoundaryCheckerTests(unittest.TestCase):
     def test_accepts_atomic_sendinput_and_clipboard_restore(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            _write(root / "apps/cpp/CMakeLists.txt", "add_executable(app src/platform/selection/MouseSelectionWin.cpp)\n")
             _write(
-                root / "apps/cpp/src/mouse_selection/MouseSelection.cpp",
+                root / "apps/cpp/src/platform/selection/MouseSelectionWin.cpp",
                 "#include <Windows.h>\n"
                 "void good() {\n"
                 "  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) return;\n"
@@ -172,9 +205,9 @@ class RepoHygieneCheckerTests(unittest.TestCase):
             _write(root / "settings.json", "{}\n")
             _write(root / "AGENTS.md", "local\n")
             _write(root / "docs/note.sdoc", "local\n")
-            _write(root / "apps/python/mainwindow_ui.py", "# generated\n")
+            _write(root / "apps/python/assets/resources_rc.py", "# generated\n")
             subprocess.run(
-                ["git", "add", "-f", "README.md", "settings.json", "AGENTS.md", "docs/note.sdoc", "apps/python/mainwindow_ui.py"],
+                ["git", "add", "-f", "README.md", "settings.json", "AGENTS.md", "docs/note.sdoc", "apps/python/assets/resources_rc.py"],
                 cwd=root,
                 check=True,
             )
@@ -188,7 +221,7 @@ class RepoHygieneCheckerTests(unittest.TestCase):
             self.assertTrue(any("settings.json" in e for e in errors), errors)
             self.assertTrue(any("AGENTS.md" in e for e in errors), errors)
             self.assertTrue(any("docs/note.sdoc" in e for e in errors), errors)
-            self.assertTrue(any("mainwindow_ui.py" in e for e in errors), errors)
+            self.assertTrue(any("resources_rc.py" in e for e in errors), errors)
             self.assertTrue(any("broken_link" in e for e in errors), errors)
             self.assertTrue(any("escape_link" in e for e in errors), errors)
             self.assertFalse(any("README.md" in e for e in errors), errors)

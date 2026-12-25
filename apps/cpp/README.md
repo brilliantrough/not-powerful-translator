@@ -7,7 +7,7 @@
 - Google、百度、OpenAI-compatible 翻译；OpenAI 普通/流式输出；Enter 翻译、Shift+Enter 换行。
 - 置顶、隐藏输入、极简模式、配置保存。
 - Windows 保留原生鼠标监听与模拟复制划词；Linux 使用 Qt 主选区，桌面未提供该能力时禁用划词并显示原因。
-- 区域截图、可滚动预览与手动保存 PNG；尚未接入 OCR/截图翻译。`src/ScreenShot/ScreenShot.cpp` 已进入默认构建，旧独立实验入口不参与构建。
+- 区域截图、可滚动预览与手动保存 PNG；尚未接入 OCR/截图翻译。`src/platform/capture/ScreenCapture.cpp` 已进入默认构建。
 - `Settings → OCR 设置…` 可选择并保存本地 OCR 与手动 API 增强后端；当前均为预留，不代表已能识别。
 
 Linux 的主选区适配不等同于完整 Wayland 支持；两版功能差异见[仓库入口](../../README.md)。
@@ -44,7 +44,7 @@ Wayland/XWayland 通过 QtDBus 异步请求系统 Screenshot Portal；运行时�
 
 结果在内存中预览，“保存图片…”才写入 PNG；取消保存不写文件，写入使用 Qt 原子提交，不覆盖既有截图目录。当前 Linux 隔离取区、150% 缩放保存与 Portal 协议路径通过，Win11 混合 DPI/负坐标副屏、HDR 和真实 Wayland 授权仍待验收。
 
-OCR 本地候选为 Tesseract、RapidOCR、RapidOCRLite、PaddleOCR、Windows OCR；手动 API 增强候选为 Google Cloud Vision、腾讯云 OCR、OpenAI 兼容视觉模型，默认不使用 API。选择后点“保存”即可持久化，取消不修改配置；当前截图继续仅预览/保存，不调用预留后端，不下载模型或上传图片。识别入口与文字块/词多边形结果定义在 `include/Ocr/OcrBackend.h`；所有 C++ 识别实现仍未接入。
+OCR 本地候选为 Tesseract、RapidOCR、RapidOCRLite、PaddleOCR、Windows OCR；手动 API 增强候选为 Google Cloud Vision、腾讯云 OCR、OpenAI 兼容视觉模型，默认不使用 API。选择后点“保存”即可持久化，取消不修改配置；当前截图继续仅预览/保存，不调用预留后端，不下载模型或上传图片。识别入口与文字块/词多边形结果定义在 `include/core/ocr/OcrBackend.h`；所有 C++ 识别实现仍未接入。
 
 ## 配置
 

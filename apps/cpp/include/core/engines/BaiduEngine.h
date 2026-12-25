@@ -1,0 +1,27 @@
+//
+// Created by pzy123 on 4/16/2024.
+//
+
+#ifndef NOT_POWERFUL_TRANSLATOR_BAIDUENGINE_H
+#define NOT_POWERFUL_TRANSLATOR_BAIDUENGINE_H
+#include "core/engines/BasicEngine.h"
+#include <string>
+
+
+class BaiduEngine: public BasicEngine {
+public:
+    BaiduEngine();
+
+    ~BaiduEngine() override;
+
+    TranslationReply *translate(const QString &text, const QString &src, const QString &dst, bool stream = false) override;
+
+    void setAPI() override;
+
+private:
+    std::string appid, appkey;
+
+    int random_int(int min, int max);
+};
+
+#endif //NOT_POWERFUL_TRANSLATOR_BAIDUENGINE_H

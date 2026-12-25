@@ -19,10 +19,12 @@ ocr_demo.ipynb
 *.ttc
 *.pyd
 *.c
+!apps/cpp/src/platform/selection/wayland/*.c
 *.pyx
 test-pyd
 settings.json*
 icon_rc.py
+resources_rc.py
 mainwindow_ui.py
 .venv/
 .ruff_cache/

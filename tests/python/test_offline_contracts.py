@@ -17,8 +17,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from menu.settings_manager import SettingsManager  # noqa: E402
-from utils.dict_engine import (  # noqa: E402
+from app.settings_store import SettingsManager  # noqa: E402
+from core.dict_engine import (  # noqa: E402
     DictEntry,
     DictSense,
     format_entry_plain_text,
@@ -26,10 +26,10 @@ from utils.dict_engine import (  # noqa: E402
     parse_youdao_response,
     parse_youdao_suggest,
 )
-from utils.sst.OCR.backends import BACKENDS, recognize_text  # noqa: E402
-from utils.trans_engine.chatgpt_trans import ChatGPT  # noqa: E402
-from utils.trans_engine.network import SSEDecoder  # noqa: E402
-from widget.dict_panel import DictPanel, render_dict_card_html  # noqa: E402
+from core.engines.network import SSEDecoder  # noqa: E402
+from core.engines.openai import ChatGPT  # noqa: E402
+from core.ocr.backends import BACKENDS, recognize_text  # noqa: E402
+from ui.dict_panel import DictPanel, render_dict_card_html  # noqa: E402
 
 
 class SettingsAndUrlContractTests(unittest.TestCase):
@@ -232,12 +232,12 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
                 self.assertFalse(panel._copy_reset_timer.isActive())
 
     def test_mouse_listener_ignores_dismiss_click_without_stale_drag(self) -> None:
-        import mouse_listen
+        from app.runtime_state import GlobalConditionVariables, RuntimeSettings
+        from desktop import selection_listener
         from pynput import mouse
-        from utils.settings import GlobalConditionVariables, RuntimeSettings
 
         panel_open = True
-        listener = mouse_listen.MouseListener.__new__(mouse_listen.MouseListener)
+        listener = selection_listener.MouseListener.__new__(selection_listener.MouseListener)
         listener._left_press_active = False
         listener._suppress_check = lambda _x, _y: panel_open
 
@@ -264,7 +264,7 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
                 self.assertEqual(notify.call_count, 1)
 
                 # 按住物理修饰键（如 Ctrl）期间拖拽必须跳过，防止宿主快捷键冲突
-                with mock.patch.object(mouse_listen, "has_blocking_modifier_held", return_value=True):
+                with mock.patch.object(selection_listener, "has_blocking_modifier_held", return_value=True):
                     listener.on_click(200, 200, mouse.Button.left, True)
                     listener.on_click(260, 200, mouse.Button.left, False)
                 self.assertEqual(notify.call_count, 1)
@@ -280,7 +280,7 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
 
     def test_resolve_platform_native_font_priority(self) -> None:
         from PySide6.QtGui import QFont
-        from utils.ui_theme import make_ui_font, resolve_ui_font_family
+        from ui.theme import make_ui_font, resolve_ui_font_family
 
         self.assertEqual(
             resolve_ui_font_family(["SimSun", "Noto Sans SC", "Microsoft YaHei UI"], platform="win32"),
@@ -302,8 +302,8 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
     def test_settings_window_builds_without_bing_and_preserves_ocr(self) -> None:
         from PySide6.QtGui import QFont
         from PySide6.QtWidgets import QPlainTextEdit
-        from menu.settings_window import SettingsWindow
-        from utils.ui_theme import apply_app_theme, make_ui_font
+        from ui.settings_window import SettingsWindow
+        from ui.theme import apply_app_theme, make_ui_font
 
         apply_app_theme(self._app)
         for cls_name in ("QAbstractItemView", "QMenu", "QMenuBar", "QMessageBox", "QStatusBar"):
@@ -347,7 +347,7 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
             )
 
     def test_modern_translate_pair_card_states(self) -> None:
-        from mainwindow import _TranslatePairCard, _classify_status_state
+        from ui.main_window import _TranslatePairCard, _classify_status_state
 
         copied: list[bool] = []
         card = _TranslatePairCard(
@@ -391,9 +391,11 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
             card.close()
 
     def test_markdown_math_and_prompt_and_voice_contracts(self) -> None:
-        from utils.dict_engine import build_youdao_voice_url
-        from utils.markdown_renderer import render_markdown_document
-        from utils.trans_engine.chatgpt_trans import build_system_prompt
+        from app.runtime_state import Settings
+        from core.dict_engine import build_youdao_voice_url
+        from core.engines.registry import available_specs, create_engine, find_engine_spec
+        from core.markdown_renderer import render_markdown_document
+        from core.engines.openai import build_system_prompt
 
         html = render_markdown_document(
             r"当 $x > 0$ 时，$$S = \sum_{i=1}^{n} \frac{x_i}{2}$$ 且价格 $5 到 $10 不变。"
@@ -433,6 +435,12 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
             build_youdao_voice_url("apple", 2),
             "https://dict.youdao.com/dictvoice?audio=apple&type=2",
         )
+
+        # 引擎注册表：统一列出引擎、兼容历史 ChatGPT 键名并安全回退
+        self.assertEqual([s.id for s in available_specs()], ["Google", "DeepL", "Baidu", "OpenAI"])
+        self.assertEqual(find_engine_spec("ChatGPT").id, "OpenAI")
+        self.assertEqual(find_engine_spec("unknown").id, "Google")
+        self.assertIsNotNone(create_engine("OpenAI", Settings))
 
 
 if __name__ == "__main__":

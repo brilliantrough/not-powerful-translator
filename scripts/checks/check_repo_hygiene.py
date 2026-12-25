@@ -13,6 +13,7 @@ FORBIDDEN_INDEX_BASENAMES = {
     "log.txt",
     "mainwindow_ui.py",
     "icon_rc.py",
+    "resources_rc.py",
     "aqtinstall.log",
 }
 FORBIDDEN_INDEX_ROOT_FILES = {

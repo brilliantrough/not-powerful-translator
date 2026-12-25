@@ -1,0 +1,17 @@
+<RCC>
+  <qresource>
+    <file alias="candy.ico">candy.ico</file>
+    <file alias="copy.svg">icons/copy.svg</file>
+    <file alias="check.svg">icons/check.svg</file>
+    <file alias="chevron-down.svg">icons/chevron-down.svg</file>
+    <file alias="chevron-up.svg">icons/chevron-up.svg</file>
+    <file alias="icon-search.svg">icons/icon-search.svg</file>
+    <file alias="icon-capture.svg">icons/icon-capture.svg</file>
+    <file alias="icon-pin.svg">icons/icon-pin.svg</file>
+    <file alias="icon-pin-active.svg">icons/icon-pin-active.svg</file>
+    <file alias="icon-settings.svg">icons/icon-settings.svg</file>
+    <file alias="icon-more.svg">icons/icon-more.svg</file>
+    <file alias="icon-copy.svg">icons/icon-copy.svg</file>
+    <file alias="icon-speaker.svg">icons/icon-speaker.svg</file>
+  </qresource>
+</RCC>
