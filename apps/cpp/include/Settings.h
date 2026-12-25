@@ -59,6 +59,8 @@ public:
     static std::string OPENAI_BASE_URL;
     static std::string OPENAI_API_KEY;
     static std::string OPENAI_MODEL;
+    static std::string OPENAI_PROMPT_PRESET;
+    static std::string OPENAI_CUSTOM_PROMPT;
     static std::string BAIDU_APPID;
     static std::string BAIDU_KEY;
     static bool first_flag;
@@ -69,10 +71,13 @@ public:
     static std::string PREFFERED_ENGINE;
     static bool HIDE_INPUT_FLAG;
     static bool USE_SELECT_TEXT;
+    static bool SHOW_SELECTION_BUBBLE;
     static bool AUTO_COPY_EN;
     static bool STREAM_OUTPUT;
+    static bool MARKDOWN_RENDER;
     static int FONT_SIZE;
     static std::string DICT_HOTKEY;
+    static std::string TRANSLATE_HOTKEY;
     static bool AUTO_CHECK_UPDATE;
     static std::string SKIPPED_UPDATE_VERSION;
     static std::string OCR_BACKEND;

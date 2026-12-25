@@ -7,6 +7,7 @@ class QCheckBox;
 class QComboBox;
 class QLineEdit;
 class QListWidget;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
@@ -39,17 +40,22 @@ private:
     QLineEdit *openaiBaseEdit_ = nullptr;
     QLineEdit *openaiKeyEdit_ = nullptr;
     QLineEdit *openaiModelEdit_ = nullptr;
+    QComboBox *openaiPresetCombo_ = nullptr;
+    QPlainTextEdit *openaiCustomPromptEdit_ = nullptr;
     QLineEdit *baiduIdEdit_ = nullptr;
     QLineEdit *baiduKeyEdit_ = nullptr;
 
     // 快捷键与更新
     QLineEdit *dictHotkeyEdit_ = nullptr;
+    QLineEdit *translateHotkeyEdit_ = nullptr;
     QCheckBox *autoUpdateCheck_ = nullptr;
 
     // 运行与外观
     QCheckBox *selectTextCheck_ = nullptr;
+    QCheckBox *selectionBubbleCheck_ = nullptr;
     QCheckBox *autoCopyEnCheck_ = nullptr;
     QCheckBox *streamCheck_ = nullptr;
+    QCheckBox *markdownRenderCheck_ = nullptr;
     QCheckBox *alwaysOnTopCheck_ = nullptr;
     QCheckBox *hideInputCheck_ = nullptr;
     QCheckBox *minimalModeCheck_ = nullptr;

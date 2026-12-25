@@ -1,7 +1,10 @@
+#include "AppInstance.h"
 #include "DictEngine.h"
+#include "MarkdownRenderer.h"
 #include "Ocr/OcrBackend.h"
 #include "Settings.h"
 #include "TransEngine/BasicEngine.h"
+#include "TransEngine/OpenAIEngine.h"
 #include "UiTheme.h"
 #include "UpdateManager.h"
 
@@ -151,6 +154,13 @@ int main(int argc, char *argv[]) {
     const auto suggs = YoudaoDictEngine::parseSuggestPayload(fakeSuggest);
     CHECK(suggs.size() == 2 && suggs.first().word == "ephemeral", "suggest parsing");
 
+    const QUrl ukUrl = YoudaoDictEngine::buildPronunciationUrl("hello world", 1);
+    const QUrl usUrl = YoudaoDictEngine::buildPronunciationUrl("hello world", 2);
+    CHECK(ukUrl.scheme() == "https" && ukUrl.host() == "dict.youdao.com" && ukUrl.path() == "/dictvoice",
+          "youdao voice base url");
+    CHECK(ukUrl.query().contains("type=1") && usUrl.query().contains("type=2"), "uk/us voice types");
+    CHECK(ukUrl.toEncoded().contains("audio=hello%20world"), "voice audio query encoded");
+
     // 4. Settings OpenAI Base URL rule (no auto /v1) & unknown field preservation
     QTemporaryDir tmp;
     CHECK(tmp.isValid(), "temp dir valid");
@@ -197,6 +207,73 @@ int main(int argc, char *argv[]) {
     CHECK(Ocr::backends().size() == 8, "8 OCR backends synced with Python");
     CHECK(Ocr::backendInfo("tesseract") != nullptr && !Ocr::backendInfo("tesseract")->implemented,
           "C++ OCR stays reserved");
+
+    // 6. Auto language direction detection & single-instance IPC codec
+    CHECK(AppInstance::shouldTranslateEn2Zh("ubiquitous"), "English word -> en2zh");
+    CHECK(AppInstance::shouldTranslateEn2Zh("Hello world, C++ 17!"), "English sentence -> en2zh");
+    CHECK(!AppInstance::shouldTranslateEn2Zh("你好世界"), "Chinese -> zh2en");
+    CHECK(!AppInstance::shouldTranslateEn2Zh("这个 Qt 界面很好看"), "Mostly Chinese with Qt -> zh2en");
+    CHECK(AppInstance::shouldTranslateEn2Zh("Use 中文 rarely in an English sentence"), "Mostly English -> en2zh");
+
+    const QByteArray ipcFrame = AppInstance::encodeCommand("translate", "hello\nworld");
+    QString decodedCmd, decodedText;
+    CHECK(AppInstance::decodeCommand(ipcFrame, decodedCmd, decodedText), "decode IPC frame");
+    CHECK(decodedCmd == "translate" && decodedText == "hello\nworld", "roundtrip IPC command/text");
+    CHECK(!AppInstance::decodeCommand("{invalid", decodedCmd, decodedText), "reject invalid IPC json");
+
+    // 7. Selection bubble, translate hotkey & Markdown/prompt settings persistence
+    Settings::SETTINGS_FILE = (tmp.path() + "/settings_bubble.json").toStdString();
+    Settings::first_flag = true;
+    Settings::data = {
+        {"SHOW_SELECTION_BUBBLE", false},
+        {"TRANSLATE_HOTKEY", "Alt+T"},
+        {"MARKDOWN_RENDER", false},
+        {"OPENAI_PROMPT_PRESET", "custom"},
+        {"OPENAI_CUSTOM_PROMPT", "Keep \"quotes\" and LaTeX intact."}
+    };
+    CHECK(Settings::save_settings(Settings::data), "save bubble/markdown settings");
+    Settings::first_flag = true;
+    Settings::read_settings();
+    CHECK(!Settings::SHOW_SELECTION_BUBBLE, "read SHOW_SELECTION_BUBBLE=false");
+    CHECK(Settings::TRANSLATE_HOTKEY == "Alt+T", "read TRANSLATE_HOTKEY=Alt+T");
+    CHECK(!Settings::MARKDOWN_RENDER, "read MARKDOWN_RENDER=false");
+    CHECK(Settings::OPENAI_PROMPT_PRESET == "custom", "read OPENAI_PROMPT_PRESET");
+    CHECK(Settings::OPENAI_CUSTOM_PROMPT == "Keep \"quotes\" and LaTeX intact.", "preserve quotes in custom prompt");
+
+    // 8. Markdown + LaTeX math renderer & OpenAI prompt presets
+    const QString mathDisplay = MarkdownRenderer::renderLatexToHtml(
+        R"(\sum_{i=1}^{n} \frac{\alpha_i}{n} + \mathbb{R}^d)", true);
+    CHECK(mathDisplay.contains("∑") && mathDisplay.contains("α") && mathDisplay.contains("ℝ"), "latex symbols rendered");
+    CHECK(mathDisplay.contains("<table") && mathDisplay.contains("<sup>") && mathDisplay.contains("<sub>"),
+          "display fraction table and scripts");
+
+    const QString escapedMath = MarkdownRenderer::renderLatexToHtml("x < y & z > 0", false);
+    CHECK(escapedMath.contains("&lt;") && escapedMath.contains("&amp;") && escapedMath.contains("&gt;"),
+          "latex literal HTML escaped");
+
+    const QString mdDoc = MarkdownRenderer::renderMarkdownDocument(
+        "## 标题\n\n给定 **$x_i^2$** 且 $x > 0$，价格为 $10 或 $20，代码 `$a+b$`，字面量 NPTMATHINLINE0END。\n\n$$\\begin{aligned} A &= \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix} \\end{aligned}$$\n\n未闭合 $$E = mc",
+        "Noto Sans CJK SC",
+        12.0);
+    CHECK(mdDoc.contains("标题") && mdDoc.contains("<sub><i>i</i></sub>") && mdDoc.contains("<sup>2</sup>"),
+          "markdown heading + inline math with italic variables");
+    CHECK(mdDoc.contains("<i>x</i> &gt; 0") && !mdDoc.contains("$x > 0$"), "inline comparison math rendered");
+    CHECK(mdDoc.contains("style=\"font-family:'Cambria Math'") && !mdDoc.contains("style='font-family:'"),
+          "math style attribute properly double-quoted for Cambria Math");
+    CHECK(mdDoc.contains("$10") && mdDoc.contains("$20"), "currency not treated as math");
+    CHECK(mdDoc.contains("$a+b$"), "inline code protected from math parsing");
+    CHECK(mdDoc.contains("NPTMATHINLINE0END"), "literal placeholder text preserved without collision");
+    CHECK(mdDoc.contains("math-tbl") && mdDoc.contains("(") && mdDoc.contains("4") && !mdDoc.contains("\\begin{pmatrix}"),
+          "nested heterogeneous aligned+pmatrix rendered without spreadsheet borders");
+    CHECK(mdDoc.contains("未闭合 $$E = mc"), "unclosed streaming math stays readable");
+
+    const QString webPrompt = OpenAIEngine::buildSystemPrompt("en", "web_academic");
+    CHECK(webPrompt.contains("LaTeX") && webPrompt.contains("Markdown") && webPrompt.contains("纵向"),
+          "web_academic preset covers verticalized formulas and Markdown");
+    const QString generalPrompt = OpenAIEngine::buildSystemPrompt("en", "general");
+    CHECK(generalPrompt != webPrompt && generalPrompt.contains("Markdown"), "general preset distinct");
+    CHECK(OpenAIEngine::buildSystemPrompt("en", "custom", "MY PROMPT") == "MY PROMPT", "custom preset honored");
+    CHECK(OpenAIEngine::buildSystemPrompt("en", "custom", "   ") == webPrompt, "empty custom falls back to web_academic");
 
     std::cout << "PASS: all C++ offline contract checks" << std::endl;
     return 0;

@@ -16,6 +16,7 @@
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShowEvent>
@@ -230,6 +231,28 @@ void SettingsWindow::buildUi() {
         openaiModelEdit_->setText(QString::fromStdString(Settings::OPENAI_MODEL));
         form->addRow(makeFormLabel(QStringLiteral("OpenAI Model")), openaiModelEdit_);
 
+        openaiPresetCombo_ = new QComboBox();
+        openaiPresetCombo_->addItem(tr("网页 / 论文划词公式还原（推荐）"), QStringLiteral("web_academic"));
+        openaiPresetCombo_->addItem(tr("通用流畅翻译（Markdown）"), QStringLiteral("general"));
+        openaiPresetCombo_->addItem(tr("自定义系统提示词"), QStringLiteral("custom"));
+        const int presetIdx = openaiPresetCombo_->findData(QString::fromStdString(Settings::OPENAI_PROMPT_PRESET));
+        openaiPresetCombo_->setCurrentIndex(presetIdx >= 0 ? presetIdx : 0);
+        form->addRow(makeFormLabel(tr("OpenAI 翻译预设")), openaiPresetCombo_);
+
+        openaiCustomPromptEdit_ = new QPlainTextEdit();
+        openaiCustomPromptEdit_->setFixedHeight(84);
+        openaiCustomPromptEdit_->setPlaceholderText(tr("选择「自定义系统提示词」时生效；留空则自动回退到网页/论文公式还原预设。"));
+        openaiCustomPromptEdit_->setPlainText(QString::fromStdString(Settings::OPENAI_CUSTOM_PROMPT));
+        auto syncCustomPromptEnabled = [this]() {
+            const bool isCustom = openaiPresetCombo_->currentData().toString() == QStringLiteral("custom");
+            openaiCustomPromptEdit_->setEnabled(isCustom);
+        };
+        connect(openaiPresetCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [syncCustomPromptEnabled](int) {
+            syncCustomPromptEnabled();
+        });
+        syncCustomPromptEnabled();
+        form->addRow(makeFormLabel(tr("自定义提示词")), openaiCustomPromptEdit_);
+
         baiduIdEdit_ = new QLineEdit();
         baiduIdEdit_->setText(QString::fromStdString(Settings::BAIDU_APPID));
         form->addRow(makeFormLabel(tr("百度 App ID")), baiduIdEdit_);
@@ -257,6 +280,11 @@ void SettingsWindow::buildUi() {
         dictHotkeyEdit_->setText(QString::fromStdString(Settings::DICT_HOTKEY));
         form->addRow(makeFormLabel(tr("查词面板全局热键")), dictHotkeyEdit_);
 
+        translateHotkeyEdit_ = new QLineEdit();
+        translateHotkeyEdit_->setPlaceholderText(QStringLiteral("Alt+Q"));
+        translateHotkeyEdit_->setText(QString::fromStdString(Settings::TRANSLATE_HOTKEY));
+        form->addRow(makeFormLabel(tr("划词翻译全局热键")), translateHotkeyEdit_);
+
         autoUpdateCheck_ = new QCheckBox(tr("启动时自动从 GitHub Releases 检查新版本"));
         autoUpdateCheck_->setChecked(Settings::AUTO_CHECK_UPDATE);
         form->addRow(makeFormLabel(tr("自动更新")), autoUpdateCheck_);
@@ -275,12 +303,12 @@ void SettingsWindow::buildUi() {
         uhl->addStretch();
         form->addRow(makeFormLabel(tr("软件版本")), updateRow);
 
-        auto *hint = new QLabel(tr("查词热键在 Windows 上通过原生 RegisterHotKey 注册（默认 Alt+D，主窗口内也可按 Ctrl+Shift+D）。\n发布新版本后，应用会自动比对 GitHub Releases 版本并支持一键下载与原地更新。"));
+        auto *hint = new QLabel(tr("Windows 上通过原生 RegisterHotKey 注册（默认 Alt+D 查词、Alt+Q 划词翻译）；Linux KDE Wayland 桌面通过系统全局快捷键调用 --dict-selection / --translate-selection，安装脚本会自动配置好相同快捷键。\n发布新版本后，应用会自动比对 GitHub Releases 版本并支持一键下载与原地更新。"));
         hint->setObjectName(QStringLiteral("fieldHint"));
         hint->setWordWrap(true);
         pages_->addWidget(wrapScrollPage(
             tr("快捷键与更新"),
-            tr("设置全局查词热键，并管理 GitHub 自动更新检查。"),
+            tr("设置全局查词与划词翻译热键，并管理 GitHub 自动更新检查。"),
             form,
             {hint}));
     }
@@ -288,9 +316,13 @@ void SettingsWindow::buildUi() {
     // ---- 3. 运行与外观 ----
     {
         auto *form = new QFormLayout();
-        selectTextCheck_ = new QCheckBox(tr("启用跨应用划词翻译"));
+        selectTextCheck_ = new QCheckBox(tr("启用跨应用划词监听"));
         selectTextCheck_->setChecked(Settings::USE_SELECT_TEXT);
         form->addRow(makeFormLabel(tr("划词翻译")), selectTextCheck_);
+
+        selectionBubbleCheck_ = new QCheckBox(tr("划词后先显示悬浮小图标（点击「译 / 词」再触发）"));
+        selectionBubbleCheck_->setChecked(Settings::SHOW_SELECTION_BUBBLE);
+        form->addRow(makeFormLabel(tr("触发方式")), selectionBubbleCheck_);
 
         autoCopyEnCheck_ = new QCheckBox(tr("汉译英完成后自动复制英文结果"));
         autoCopyEnCheck_->setChecked(Settings::AUTO_COPY_EN);
@@ -299,6 +331,10 @@ void SettingsWindow::buildUi() {
         streamCheck_ = new QCheckBox(tr("OpenAI 翻译使用流式输出"));
         streamCheck_->setChecked(Settings::STREAM_OUTPUT);
         form->addRow(makeFormLabel(tr("流式响应")), streamCheck_);
+
+        markdownRenderCheck_ = new QCheckBox(tr("译文区启用 Markdown 与数学公式渲染"));
+        markdownRenderCheck_->setChecked(Settings::MARKDOWN_RENDER);
+        form->addRow(makeFormLabel(tr("Markdown 渲染")), markdownRenderCheck_);
 
         alwaysOnTopCheck_ = new QCheckBox(tr("翻译主窗口始终置顶"));
         alwaysOnTopCheck_->setChecked(Settings::ON_TOP_FLAG);
@@ -445,14 +481,20 @@ void SettingsWindow::applySettings() {
     nextData["OPENAI_API_KEY"] = openaiKeyEdit_->text().trimmed().toStdString();
     const QString model = openaiModelEdit_->text().trimmed();
     nextData["OPENAI_MODEL"] = (model.isEmpty() ? QStringLiteral("gpt-4o-mini") : model).toStdString();
+    nextData["OPENAI_PROMPT_PRESET"] = openaiPresetCombo_->currentData().toString().toStdString();
+    nextData["OPENAI_CUSTOM_PROMPT"] = openaiCustomPromptEdit_->toPlainText().trimmed().toStdString();
     nextData["BAIDU_APPID"] = baiduIdEdit_->text().trimmed().toStdString();
     nextData["BAIDU_KEY"] = baiduKeyEdit_->text().trimmed().toStdString();
     const QString hotkey = dictHotkeyEdit_->text().trimmed();
     nextData["DICT_HOTKEY"] = (hotkey.isEmpty() ? QStringLiteral("Alt+D") : hotkey).toStdString();
+    const QString translateHotkey = translateHotkeyEdit_->text().trimmed();
+    nextData["TRANSLATE_HOTKEY"] = (translateHotkey.isEmpty() ? QStringLiteral("Alt+Q") : translateHotkey).toStdString();
     nextData["AUTO_CHECK_UPDATE"] = autoUpdateCheck_->isChecked();
     nextData["USE_SELECT_TEXT"] = selectTextCheck_->isChecked();
+    nextData["SHOW_SELECTION_BUBBLE"] = selectionBubbleCheck_->isChecked();
     nextData["AUTO_COPY_EN"] = autoCopyEnCheck_->isChecked();
     nextData["STREAM_OUTPUT"] = streamCheck_->isChecked();
+    nextData["MARKDOWN_RENDER"] = markdownRenderCheck_->isChecked();
     nextData["ON_TOP_FLAG"] = alwaysOnTopCheck_->isChecked();
     nextData["HIDE_INPUT_FLAG"] = hideInputCheck_->isChecked();
     nextData["MINIMAL_FLAG"] = minimalModeCheck_->isChecked();
@@ -474,13 +516,18 @@ void SettingsWindow::applySettings() {
     Settings::OPENAI_BASE_URL = nextData["OPENAI_BASE_URL"];
     Settings::OPENAI_API_KEY = nextData["OPENAI_API_KEY"];
     Settings::OPENAI_MODEL = nextData["OPENAI_MODEL"];
+    Settings::OPENAI_PROMPT_PRESET = nextData["OPENAI_PROMPT_PRESET"];
+    Settings::OPENAI_CUSTOM_PROMPT = nextData["OPENAI_CUSTOM_PROMPT"];
     Settings::BAIDU_APPID = nextData["BAIDU_APPID"];
     Settings::BAIDU_KEY = nextData["BAIDU_KEY"];
     Settings::DICT_HOTKEY = nextData["DICT_HOTKEY"];
+    Settings::TRANSLATE_HOTKEY = nextData["TRANSLATE_HOTKEY"];
     Settings::AUTO_CHECK_UPDATE = nextData["AUTO_CHECK_UPDATE"];
     Settings::USE_SELECT_TEXT = nextData["USE_SELECT_TEXT"];
+    Settings::SHOW_SELECTION_BUBBLE = nextData["SHOW_SELECTION_BUBBLE"];
     Settings::AUTO_COPY_EN = nextData["AUTO_COPY_EN"];
     Settings::STREAM_OUTPUT = nextData["STREAM_OUTPUT"];
+    Settings::MARKDOWN_RENDER = nextData["MARKDOWN_RENDER"];
     Settings::ON_TOP_FLAG = nextData["ON_TOP_FLAG"];
     Settings::HIDE_INPUT_FLAG = nextData["HIDE_INPUT_FLAG"];
     Settings::MINIMAL_FLAG = nextData["MINIMAL_FLAG"];

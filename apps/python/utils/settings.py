@@ -15,6 +15,8 @@ ARGS_TUPLE = (
         Settings.OPENAI_API_KEY,
         Settings.STREAM,
         Settings.OPENAI_MODEL,
+        Settings.OPENAI_PROMPT_PRESET,
+        Settings.OPENAI_CUSTOM_PROMPT,
     ],
 )
 FONT_SST = "simsun.ttc" if sys.platform == "win32" else "NotoSansCJK-Regular.ttc"
@@ -63,6 +65,9 @@ class Settings:
     PROXY_ADDRESS = ""
     PROXY_PORT = 0
     OPENAI_MODEL = "gpt-4o-mini"
+    OPENAI_PROMPT_PRESET = "web_academic"
+    OPENAI_CUSTOM_PROMPT = ""
+    MARKDOWN_RENDER = True
 
 
 class MutableSharedSettings:

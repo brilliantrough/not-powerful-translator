@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(not-powerful-translator VERSION 3.2.0 LANGUAGES CXX)
+project(not-powerful-translator VERSION 3.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,9 +24,12 @@ endif()
 set(NPT_CORE_SOURCES
     mainwindow.cpp mainwindow.h resource.qrc
     include/Version.h
+    include/AppInstance.h src/AppInstance.cpp
+    include/MarkdownRenderer.h src/MarkdownRenderer.cpp
     include/UiTheme.h src/UiTheme.cpp
     include/DictEngine.h src/DictEngine.cpp
     include/DictPanel.h src/DictPanel.cpp
+    include/SelectionBubble.h src/SelectionBubble.cpp
     include/SettingsWindow.h src/SettingsWindow.cpp
     include/UpdateManager.h src/UpdateManager.cpp
     include/GlobalHotkey.h src/GlobalHotkey.cpp
@@ -58,11 +61,29 @@ if(WIN32)
         src/mouse_selection/MouseSelection.cpp resource.rc app.manifest
     )
     target_compile_definitions(not-powerful-translator PRIVATE NOMINMAX)
-    target_link_libraries(not-powerful-translator PRIVATE user32 dwmapi)
+    target_link_libraries(not-powerful-translator PRIVATE user32 dwmapi winmm ole32 oleaut32 uuid)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.12 REQUIRED COMPONENTS DBus)
     target_link_libraries(not-powerful-translator PRIVATE Qt6::DBus)
-    target_sources(not-powerful-translator PRIVATE src/mouse_selection/MouseSelectionLinux.cpp)
+    target_sources(not-powerful-translator PRIVATE
+        include/mouse_selection/LinuxPointerState.h
+        src/mouse_selection/LinuxPointerState.cpp
+        src/mouse_selection/MouseSelectionLinux.cpp
+    )
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+    endif()
+    if(WAYLAND_CLIENT_FOUND)
+        target_sources(not-powerful-translator PRIVATE
+            src/mouse_selection/wayland/ext-data-control-v1-client-protocol.c
+        )
+        target_include_directories(not-powerful-translator PRIVATE
+            src/mouse_selection/wayland
+        )
+        target_link_libraries(not-powerful-translator PRIVATE PkgConfig::WAYLAND_CLIENT)
+        target_compile_definitions(not-powerful-translator PRIVATE NPT_HAVE_WAYLAND_DATA_CONTROL=1)
+    endif()
 else()
     message(FATAL_ERROR "Only Windows and Linux are supported")
 endif()
@@ -76,11 +97,14 @@ if(NPT_BUILD_TESTS)
     add_executable(npt_cpp_tests
         tests/test_cpp_contracts.cpp
         include/Version.h
+        include/AppInstance.h src/AppInstance.cpp
+        include/MarkdownRenderer.h src/MarkdownRenderer.cpp
         include/UiTheme.h src/UiTheme.cpp
         include/DictEngine.h src/DictEngine.cpp
         include/UpdateManager.h src/UpdateManager.cpp
         include/Settings.h include/Settings.cpp
         src/TransEngine/BasicEngine.cpp
+        src/TransEngine/OpenAIEngine.cpp
         include/TransEngine/TranslationReply.h src/TransEngine/TranslationReply.cpp
         include/Ocr/OcrBackend.h src/Ocr/OcrBackend.cpp
     )

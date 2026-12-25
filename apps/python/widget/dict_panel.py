@@ -1,17 +1,22 @@
-"""独立轻量 Spotlight 查词浮窗：有道公开词典为主，OpenAI 模型一键深化/兜底。"""
+"""独立轻量 Spotlight 查词浮窗：有道公开词典为主（含英/美点击发音与分块胶囊），OpenAI 模型一键深化/兜底。"""
 
 from __future__ import annotations
 
+import ctypes
 import html
+import os
+import shutil
+import sys
 import time
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
-from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent
+from PySide6.QtCore import QDir, QEvent, QPoint, QProcess, QProcessEnvironment, QRect, QSize, Qt, QTemporaryDir, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication, QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -29,6 +34,7 @@ from utils.dict_engine import (
     format_entry_plain_text,
     has_configured_openai_key,
 )
+from utils.markdown_renderer import render_markdown_fragment
 from utils.settings import setProxy
 from utils.ui_theme import (
     apply_windows_rounded_corners,
@@ -38,6 +44,79 @@ from utils.ui_theme import (
 )
 
 _PANEL_WIDTH = 660
+_MAX_PANEL_HEIGHT = 680
+_MAX_VOICE_CACHE = 64
+
+
+def _has_ascii_letters(text: str) -> bool:
+    return any(("A" <= ch <= "Z") or ("a" <= ch <= "z") for ch in (text or ""))
+
+
+class _FlowLayout(QLayout):
+    """轻量自动换行流式布局，用于独立音标按钮与考试等级胶囊标签。"""
+
+    def __init__(self, parent=None, h_spacing: int = 6, v_spacing: int = 6):
+        super().__init__(parent)
+        self._items = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        m = self.contentsMargins()
+        effective = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = effective.x()
+        y = effective.y()
+        line_h = 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._h_space
+            if next_x - self._h_space > effective.right() + 1 and line_h > 0:
+                x = effective.x()
+                y += line_h + self._v_space
+                next_x = x + hint.width() + self._h_space
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_h = max(line_h, hint.height())
+        return y + line_h - rect.y() + m.bottom()
 
 
 def _build_card_stylesheet() -> str:
@@ -47,6 +126,9 @@ QFrame#dictCard {
     border: 1px solid #d4d4d8;
     border-radius: 0px;
 }
+QWidget#dictTopBar {
+    background-color: #ffffff;
+}
 QLabel#dictBadge {
     background-color: #eff6ff;
     color: #1d4ed8;
@@ -54,6 +136,7 @@ QLabel#dictBadge {
     border-radius: 7px;
     padding: 4px 10px;
     font-size: 13px;
+    font-weight: 700;
 }
 QLineEdit#dictInput {
     border: none;
@@ -101,7 +184,7 @@ QPushButton#dictAiBtn:disabled {
 QListWidget#dictSuggest {
     border: none;
     border-top: 1px solid #eceef2;
-    background: #ffffff;
+    background: #fafafa;
     outline: none;
     padding: 5px 8px;
     font-size: 14px;
@@ -116,14 +199,62 @@ QListWidget#dictSuggest::item:hover {
     background-color: #eff6ff;
     color: #1d4ed8;
 }
-QTextBrowser#dictResult {
+QFrame#dictMetaHeader {
+    background-color: #fafafa;
     border: none;
     border-top: 1px solid #eceef2;
+    border-bottom: 1px solid #eceef2;
+}
+QLabel#dictHeadword {
+    color: #18181b;
+    font-size: 22px;
+    font-weight: 700;
+}
+QLabel#dictSourceChip {
+    background-color: #f4f4f5;
+    color: #71717a;
+    border: 1px solid #e4e4e7;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+}
+QPushButton#dictPhoneticBtn {
+    background-color: #ffffff;
+    color: #27272a;
+    border: 1px solid #e4e4e7;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+}
+QPushButton#dictPhoneticBtn:hover {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border-color: #93c5fd;
+}
+QPushButton#dictPhoneticBtn[playing="true"] {
+    background-color: #dbeafe;
+    color: #1d4ed8;
+    border-color: #60a5fa;
+}
+QLabel#dictExamPill {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+    padding: 2px 9px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QTextBrowser#dictResult {
+    border: none;
     border-radius: 0px;
     background: #ffffff;
     padding: 12px 18px 12px 18px;
     color: #18181b;
     font-size: 15px;
+}
+QTextBrowser#dictResult[hasMetaHeader="false"] {
+    border-top: 1px solid #eceef2;
 }
 QLabel#dictStatus {
     color: #52525b;
@@ -142,45 +273,53 @@ def render_dict_card_html(
     ai_text: str = "",
     ai_status: str = "",
     font_family: str | None = None,
+    include_meta_header: bool = True,
 ) -> str:
-    """将词典条目与可选 AI 深化内容渲染为高清晰度、较大字号的 HTML 卡片。"""
+    """将词典条目与可选 AI 深化内容渲染为高清晰度 HTML 卡片。"""
     css_fonts = build_css_font_stack(font_family or resolve_ui_font_family())
     parts: list[str] = [
         "<style>"
         f"body {{ font-family: {css_fonts}; color: #18181b; margin: 0; }}"
         ".head { font-size: 24px; font-weight: 700; color: #18181b; }"
-        ".tag { background: #eff6ff; color: #1d4ed8; font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 4px; }"
+        ".tag { background: #eff6ff; color: #1d4ed8; font-size: 12px; font-weight: 700; }"
         ".phones { color: #3f3f46; font-size: 14px; margin: 5px 0 12px 0; }"
-        ".sense { margin: 5px 0; font-size: 16px; line-height: 1.65; color: #18181b; }"
-        ".pos { color: #1d4ed8; background: #eff6ff; font-size: 13px; font-weight: 700; padding: 1px 6px; border-radius: 4px; }"
-        ".sec { margin-top: 14px; margin-bottom: 4px; font-size: 13px; font-weight: 700; color: #52525b; }"
-        ".wfs { color: #3f3f46; font-size: 14px; margin-top: 10px; line-height: 1.6; }"
-        ".phr { margin: 5px 0; font-size: 15px; line-height: 1.6; color: #27272a; }"
-        ".phr-hw { font-weight: 700; color: #18181b; }"
-        ".ex-en { margin: 7px 0 2px 0; font-size: 15px; line-height: 1.55; color: #18181b; }"
-        ".ex-zh { margin: 0 0 6px 0; font-size: 14px; line-height: 1.6; color: #3f3f46; }"
-        ".empty { color: #52525b; font-size: 15px; margin: 8px 0; }"
-        ".ai-box { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #d4d4d8; }"
-        ".ai-title { font-size: 13px; font-weight: 700; color: #1d4ed8; margin-bottom: 8px; }"
-        ".ai-body { font-size: 15px; line-height: 1.75; color: #18181b; white-space: pre-wrap; }"
+        ".sense { margin: 5px 0; font-size: 15px; line-height: 1.7; color: #18181b; }"
+        ".pos { color: #1d4ed8; font-size: 14px; font-weight: 700; }"
+        ".sec { margin-top: 12px; padding-top: 10px; border-top: 1px solid #eceef2; margin-bottom: 6px; font-size: 12px; font-weight: 700; color: #71717a; }"
+        ".wfs { color: #3f3f46; font-size: 13px; margin-top: 8px; line-height: 1.6; }"
+        ".phr { margin: 5px 0; font-size: 14px; line-height: 1.65; color: #3f3f46; }"
+        ".phr-hw { font-weight: 700; color: #1d4ed8; }"
+        ".ex-en { margin: 7px 0 2px 0; font-size: 14px; line-height: 1.6; color: #18181b; }"
+        ".ex-zh { margin: 0 0 6px 0; font-size: 13px; line-height: 1.6; color: #52525b; }"
+        ".empty { color: #52525b; font-size: 14px; margin: 6px 0; }"
+        ".ai-box { margin-top: 14px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; }"
+        ".ai-title { font-size: 12px; font-weight: 700; color: #1d4ed8; margin-bottom: 8px; }"
+        ".ai-body { font-size: 14px; line-height: 1.7; color: #18181b; }"
+        "table.math-tbl { border: none; margin: 0; }"
+        "table.math-tbl td { border: none; padding: 0; }"
         "</style>"
     ]
 
     if entry is not None:
-        tags_html = "&nbsp;".join(f"<span class='tag'>&nbsp;{html.escape(t)}&nbsp;</span>" for t in entry.exam_tags[:5])
-        sep = "&nbsp;&nbsp;" if tags_html else ""
-        parts.append(f"<div><span class='head'>{html.escape(entry.headword or entry.query)}</span>{sep}{tags_html}</div>")
-        phones = []
-        if entry.us_phone:
-            phones.append(f"美 /{html.escape(entry.us_phone)}/")
-        if entry.uk_phone:
-            phones.append(f"英 /{html.escape(entry.uk_phone)}/")
-        if phones:
-            parts.append(f"<div class='phones'>{' &nbsp;&nbsp; '.join(phones)}</div>")
+        if include_meta_header:
+            tags_html = "&nbsp;&nbsp;".join(
+                f"<span class='tag'>&nbsp;{html.escape(t)}&nbsp;</span>" for t in entry.exam_tags[:8]
+            )
+            sep = "&nbsp;&nbsp;" if tags_html else ""
+            parts.append(
+                f"<div><span class='head'>{html.escape(entry.headword or entry.query)}</span>{sep}{tags_html}</div>"
+            )
+            phones = []
+            if entry.uk_phone:
+                phones.append(f"英 /{html.escape(entry.uk_phone)}/")
+            if entry.us_phone:
+                phones.append(f"美 /{html.escape(entry.us_phone)}/")
+            if phones:
+                parts.append(f"<div class='phones'>{' &nbsp;&nbsp; '.join(phones)}</div>")
 
         if entry.found:
             for sense in entry.senses:
-                pos_html = f"<span class='pos'>&nbsp;{html.escape(sense.pos)}&nbsp;</span>&nbsp;&nbsp;" if sense.pos else ""
+                pos_html = f"<span class='pos'>{html.escape(sense.pos)}</span>&nbsp;&nbsp;" if sense.pos else ""
                 parts.append(f"<div class='sense'>{pos_html}{html.escape(sense.meaning)}</div>")
             if entry.word_forms:
                 parts.append(f"<div class='wfs'>词形：{' · '.join(html.escape(w) for w in entry.word_forms)}</div>")
@@ -203,7 +342,7 @@ def render_dict_card_html(
 
     if ai_text or ai_status:
         title = "AI 深化解析" + (f"（{ai_status}）" if ai_status and ai_status != "成功" else "")
-        body = html.escape(ai_text) if ai_text else ""
+        body = render_markdown_fragment(ai_text) if ai_text else ""
         parts.append(
             f"<div class='ai-box'><div class='ai-title'>{html.escape(title)}</div>"
             f"<div class='ai-body'>{body}</div></div>"
@@ -212,7 +351,7 @@ def render_dict_card_html(
 
 
 class DictPanel(QWidget):
-    """独立 Spotlight 查词浮窗：原生 DirectWrite 平滑渲染、有道词典为主 + AI 深化。"""
+    """独立 Spotlight 查词浮窗：原生 DirectWrite 平滑渲染、有道词典发音 + 独立胶囊 + AI 深化。"""
 
     def __init__(self, settings_manager):
         super().__init__(None)
@@ -224,6 +363,7 @@ class DictPanel(QWidget):
 
         self._lookup_request = None
         self._suggest_request = None
+        self._voice_request = None
         self._ai_engine = None
         self._ai_request = None
         self._current_entry: DictEntry | None = None
@@ -231,10 +371,18 @@ class DictPanel(QWidget):
         self._ai_text = ""
         self._ai_status = ""
         self._summoned_at = 0.0
+        self._dragged_at = 0.0
         self._drag_offset: QPoint | None = None
         self._visible_state = False
         self._active_state = False
         self._rect_state = (0, 0, 0, 0)
+
+        self._voice_cache_dir = QTemporaryDir()
+        self._voice_cache: dict[str, str] = {}
+        self._voice_seq = 0
+        self._voice_proc: QProcess | None = None
+        self._uk_voice_btn: QPushButton | None = None
+        self._us_voice_btn: QPushButton | None = None
 
         self._suggest_timer = QTimer(self)
         self._suggest_timer.setSingleShot(True)
@@ -246,13 +394,16 @@ class DictPanel(QWidget):
         self._copy_reset_timer.setInterval(1200)
         self._copy_reset_timer.timeout.connect(lambda: self.copy_btn.setText("复制"))
 
+        self._voice_ui_reset_timer = QTimer(self)
+        self._voice_ui_reset_timer.setSingleShot(True)
+        self._voice_ui_reset_timer.timeout.connect(lambda: self._set_voice_playing(0))
+
         self._init_window()
         self._init_ui()
         self._update_panel_height()
 
     def _init_window(self):
         self.setWindowTitle("查词面板")
-        # 故意不使用 WA_TranslucentBackground 与 QGraphicsDropShadowEffect，避免在 Windows 上禁用 ClearType 导致中文字体发虚
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -274,20 +425,24 @@ class DictPanel(QWidget):
         layout.setSpacing(0)
 
         self.top_widget = QWidget(self.card)
+        self.top_widget.setObjectName("dictTopBar")
+        self.top_widget.setCursor(Qt.CursorShape.OpenHandCursor)
         top_layout = QHBoxLayout(self.top_widget)
         top_layout.setContentsMargins(14, 11, 14, 11)
         top_layout.setSpacing(8)
 
-        badge = QLabel("词典", self.top_widget)
-        badge.setObjectName("dictBadge")
-        top_layout.addWidget(badge)
+        self.badge_label = QLabel("词典", self.top_widget)
+        self.badge_label.setObjectName("dictBadge")
+        self.badge_label.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.badge_label.setToolTip("按住此处或顶栏空白处可拖动查词面板")
+        top_layout.addWidget(self.badge_label)
 
         self.search_input = QLineEdit(self.top_widget)
         self.search_input.setObjectName("dictInput")
+        self.search_input.setCursor(Qt.CursorShape.IBeamCursor)
         self.search_input.setPlaceholderText("输入单词、短语或中文…  Enter 查词 · Ctrl+Enter AI解析")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textEdited.connect(self._on_text_edited)
-        self.search_input.installEventFilter(self)
         top_layout.addWidget(self.search_input, 1)
 
         self.ai_btn = QPushButton("AI 深化", self.top_widget)
@@ -321,8 +476,48 @@ class DictPanel(QWidget):
         self.suggest_list.hide()
         layout.addWidget(self.suggest_list)
 
+        # 原生词头 + 音标发音按钮 + 考试等级独立分块胶囊区
+        self.meta_header = QFrame(self.card)
+        self.meta_header.setObjectName("dictMetaHeader")
+        self.meta_header.setCursor(Qt.CursorShape.OpenHandCursor)
+        for widget in (self.top_widget, self.badge_label, self.meta_header, self.search_input):
+            widget.installEventFilter(self)
+        meta_layout = QVBoxLayout(self.meta_header)
+        meta_layout.setContentsMargins(18, 12, 18, 12)
+        meta_layout.setSpacing(8)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(10)
+        self.headword_label = QLabel(self.meta_header)
+        self.headword_label.setObjectName("dictHeadword")
+        self.headword_label.setWordWrap(True)
+        self.headword_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.headword_label.setCursor(Qt.CursorShape.IBeamCursor)
+        title_row.addWidget(self.headword_label, 1)
+
+        self.source_label = QLabel(self.meta_header)
+        self.source_label.setObjectName("dictSourceChip")
+        title_row.addWidget(self.source_label, 0, Qt.AlignmentFlag.AlignTop)
+        meta_layout.addLayout(title_row)
+
+        self.phonetic_row = QWidget(self.meta_header)
+        self.phonetic_layout = _FlowLayout(self.phonetic_row, 8, 6)
+        self.phonetic_row.hide()
+        meta_layout.addWidget(self.phonetic_row)
+
+        self.exam_row = QWidget(self.meta_header)
+        self.exam_layout = _FlowLayout(self.exam_row, 6, 6)
+        self.exam_row.hide()
+        meta_layout.addWidget(self.exam_row)
+
+        self.meta_header.hide()
+        layout.addWidget(self.meta_header)
+
         self.result_view = QTextBrowser(self.card)
         self.result_view.setObjectName("dictResult")
+        self.result_view.setProperty("hasMetaHeader", False)
+        self.result_view.setOpenLinks(False)
         self.result_view.setOpenExternalLinks(False)
         self.result_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         doc_font = make_ui_font(11)
@@ -331,15 +526,245 @@ class DictPanel(QWidget):
         self.result_view.hide()
         layout.addWidget(self.result_view, 1)
 
-        self.status_label = QLabel("Enter 查有道词典 · Ctrl+Enter 调用模型深化 · Esc 收起", self.card)
+        self.status_label = QLabel("Enter 查有道词典 · 点音标听发音 · Ctrl+Enter 模型深化 · Esc 收起", self.card)
         self.status_label.setObjectName("dictStatus")
         layout.addWidget(self.status_label)
+
+    def _clear_layout(self, target_layout: QLayout):
+        while target_layout.count() > 0:
+            item = target_layout.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _update_meta_header(self):
+        self._uk_voice_btn = None
+        self._us_voice_btn = None
+        self._clear_layout(self.phonetic_layout)
+        self._clear_layout(self.exam_layout)
+
+        entry = self._current_entry
+        if entry is None or not entry.found:
+            self.meta_header.hide()
+            self.result_view.setProperty("hasMetaHeader", False)
+            self.result_view.style().unpolish(self.result_view)
+            self.result_view.style().polish(self.result_view)
+            return
+
+        voice_word = (entry.headword or entry.query).strip()
+        self.headword_label.setText(voice_word)
+        self.source_label.setText(entry.source)
+        self.source_label.setVisible(bool((entry.source or "").strip()))
+
+        english_entry = _has_ascii_letters(voice_word)
+        speaker_icon = QIcon(":/icon-speaker.svg")
+
+        def _add_voice_btn(label: str, vtype: int, tip: str) -> QPushButton:
+            btn = QPushButton(speaker_icon, label, self.phonetic_row)
+            btn.setObjectName("dictPhoneticBtn")
+            btn.setIconSize(QSize(13, 13))
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(tip)
+            btn.setProperty("playing", False)
+            btn.clicked.connect(lambda _=False, w=voice_word, t=vtype: self._play_pronunciation(w, t))
+            self.phonetic_layout.addWidget(btn)
+            return btn
+
+        has_phones = False
+        if entry.uk_phone:
+            self._uk_voice_btn = _add_voice_btn(f"英  /{entry.uk_phone}/", 1, "点击播放英式发音")
+            has_phones = True
+        elif english_entry:
+            self._uk_voice_btn = _add_voice_btn("英", 1, "点击播放英式发音")
+            has_phones = True
+        if entry.us_phone:
+            self._us_voice_btn = _add_voice_btn(f"美  /{entry.us_phone}/", 2, "点击播放美式发音")
+            has_phones = True
+        elif english_entry:
+            self._us_voice_btn = _add_voice_btn("美", 2, "点击播放美式发音")
+            has_phones = True
+        self.phonetic_row.setVisible(has_phones)
+
+        has_exams = False
+        for tag in entry.exam_tags[:8]:
+            clean_tag = tag.strip()
+            if not clean_tag:
+                continue
+            pill = QLabel(clean_tag, self.exam_row)
+            pill.setObjectName("dictExamPill")
+            self.exam_layout.addWidget(pill)
+            has_exams = True
+        self.exam_row.setVisible(has_exams)
+
+        self.meta_header.show()
+        self.meta_header.layout().activate()
+        self.result_view.setProperty("hasMetaHeader", True)
+        self.result_view.style().unpolish(self.result_view)
+        self.result_view.style().polish(self.result_view)
+
+    def _set_voice_playing(self, voice_type: int):
+        for btn, active in ((self._uk_voice_btn, voice_type == 1), (self._us_voice_btn, voice_type == 2)):
+            if btn is None:
+                continue
+            if btn.property("playing") != active:
+                btn.setProperty("playing", active)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+    @staticmethod
+    def _mci_send(cmd: str) -> int:
+        winmm = getattr(DictPanel, "_winmm_dll", None)
+        if winmm is None:
+            winmm = ctypes.WinDLL("winmm")
+            winmm.mciSendStringW.argtypes = [
+                ctypes.c_wchar_p,
+                ctypes.c_wchar_p,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+            ]
+            winmm.mciSendStringW.restype = ctypes.c_uint32
+            DictPanel._winmm_dll = winmm
+        return int(winmm.mciSendStringW(cmd, None, 0, None))
+
+    def _stop_voice_playback(self):
+        self._voice_ui_reset_timer.stop()
+        self._set_voice_playing(0)
+        if sys.platform == "win32":
+            try:
+                self._mci_send("close npt_py_voice")
+            except Exception:
+                pass
+        elif self._voice_proc is not None:
+            proc, self._voice_proc = self._voice_proc, None
+            try:
+                proc.finished.disconnect()
+                proc.errorOccurred.disconnect()
+            except Exception:
+                pass
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.terminate()
+                if not proc.waitForFinished(150):
+                    proc.kill()
+                    proc.waitForFinished(150)
+            proc.deleteLater()
+
+    def _play_pronunciation(self, word: str, voice_type: int):
+        cleaned = (word or "").strip()
+        if not cleaned:
+            return
+        vtype = 1 if voice_type == 1 else 2
+        self._stop_voice_playback()
+        self._cancel_voice()
+
+        cache_key = f"{vtype}:{cleaned.lower()}"
+        cached = self._voice_cache.get(cache_key)
+        if cached and os.path.isfile(cached):
+            self._play_voice_file(cached, vtype)
+            return
+
+        self._set_voice_playing(vtype)
+        req = self.dict_engine.fetch_voice(cleaned, vtype)
+        self._voice_request = req
+        req.finished.connect(lambda data, status, r=req, w=cleaned, t=vtype: self._on_voice_finished(r, w, t, data, status))
+
+    def _on_voice_finished(self, req, word: str, voice_type: int, audio: bytes, status: str):
+        if self._voice_request is not req:
+            return
+        self._voice_request = None
+        if not self.isVisible() or not audio or status != "成功":
+            self._set_voice_playing(0)
+            btn = self._uk_voice_btn if voice_type == 1 else self._us_voice_btn
+            if btn is not None and status and status != "已取消":
+                btn.setToolTip(status)
+            return
+        if not self._voice_cache_dir.isValid():
+            self._set_voice_playing(0)
+            return
+        if len(self._voice_cache) >= _MAX_VOICE_CACHE:
+            for old_path in list(self._voice_cache.values()):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+            self._voice_cache.clear()
+        self._voice_seq += 1
+        fpath = self._voice_cache_dir.filePath(f"v{self._voice_seq}.mp3")
+        try:
+            with open(fpath, "wb") as out:
+                out.write(audio)
+        except OSError:
+            self._set_voice_playing(0)
+            return
+        self._voice_cache[f"{voice_type}:{word.lower()}"] = fpath
+        self._play_voice_file(fpath, voice_type)
+
+    def _play_voice_file(self, file_path: str, voice_type: int):
+        self._stop_voice_playback()
+        self._set_voice_playing(voice_type)
+        if sys.platform == "win32":
+            native_path = QDir.toNativeSeparators(file_path)
+            try:
+                r1 = self._mci_send(f'open "{native_path}" type mpegvideo alias npt_py_voice')
+                r2 = self._mci_send("play npt_py_voice") if r1 == 0 else r1
+                if r2 != 0:
+                    self._mci_send("close npt_py_voice")
+                    self._set_voice_playing(0)
+                    return
+                self._voice_ui_reset_timer.start(1800)
+            except Exception:
+                self._set_voice_playing(0)
+            return
+
+        candidates = [
+            ("pw-play", [file_path]),
+            ("paplay", [file_path]),
+            ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", file_path]),
+            ("mpg123", ["-q", file_path]),
+            ("mpv", ["--no-video", "--really-quiet", file_path]),
+            ("gst-play-1.0", ["--quiet", file_path]),
+        ]
+        exe = ""
+        args: list[str] = []
+        for bin_name, bin_args in candidates:
+            found = shutil.which(bin_name)
+            if found:
+                exe = found
+                args = bin_args
+                break
+        if not exe:
+            self._set_voice_playing(0)
+            return
+
+        proc = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.remove("LD_LIBRARY_PATH")
+        env.remove("QT_PLUGIN_PATH")
+        proc.setProcessEnvironment(env)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._voice_proc = proc
+
+        def _cleanup(*_):
+            try:
+                proc.finished.disconnect()
+                proc.errorOccurred.disconnect()
+            except Exception:
+                pass
+            if self._voice_proc is proc:
+                self._voice_proc = None
+                self._set_voice_playing(0)
+            proc.deleteLater()
+
+        proc.finished.connect(_cleanup)
+        proc.errorOccurred.connect(_cleanup)
+        proc.start(exe, args)
 
     def apply_settings(self):
         setProxy(self.dict_engine)
 
     def summon(self, initial_text: str = ""):
-        """在鼠标所在屏幕中上方唤起查词面板并聚焦输入框；已激活时再按热键则收起。"""
         cleaned = initial_text.strip()
         if not cleaned and self.isVisible() and self.isActiveWindow():
             self.dismiss()
@@ -371,6 +796,8 @@ class DictPanel(QWidget):
             return
         self._suggest_timer.stop()
         self.suggest_list.hide()
+        self._stop_voice_playback()
+        self._cancel_voice()
         self._cancel_lookup()
         self._cancel_ai()
 
@@ -393,15 +820,11 @@ class DictPanel(QWidget):
 
         if entry.found:
             self._dict_status = ""
-            self.status_label.setText("有道词典 · 按 Ctrl+Enter 可用模型继续深化解析")
+            self.status_label.setText("有道词典 · 点音标听发音 · Ctrl+Enter 模型深化")
             self._refresh_card()
             return
 
-        if status == "未收录":
-            self._dict_status = "有道词典未收录该词条。"
-        else:
-            self._dict_status = status
-
+        self._dict_status = "有道词典未收录该词条。" if status == "未收录" else status
         if self._ai_request is not None or self._ai_text:
             self._refresh_card()
             return
@@ -475,6 +898,8 @@ class DictPanel(QWidget):
     def _on_text_edited(self, text: str):
         if not text.strip():
             self._suggest_timer.stop()
+            self._stop_voice_playback()
+            self._cancel_voice()
             self._cancel_suggest()
             self.suggest_list.clear()
             self.suggest_list.hide()
@@ -519,7 +944,9 @@ class DictPanel(QWidget):
     def copy_result(self):
         if self._current_entry is None and not self._ai_text:
             return
-        entry = self._current_entry or DictEntry(query=self.search_input.text().strip(), headword=self.search_input.text().strip())
+        entry = self._current_entry or DictEntry(
+            query=self.search_input.text().strip(), headword=self.search_input.text().strip()
+        )
         text = format_entry_plain_text(entry, self._ai_text)
         if not text:
             return
@@ -530,12 +957,15 @@ class DictPanel(QWidget):
         self._copy_reset_timer.start()
 
     def _refresh_card(self, *, scroll_bottom: bool = False):
+        self._update_meta_header()
+        using_native_meta = self.meta_header.isVisible()
         html_content = render_dict_card_html(
             self._current_entry,
             dict_status=self._dict_status,
             ai_text=self._ai_text,
             ai_status=self._ai_status,
             font_family=self._font_family,
+            include_meta_header=not using_native_meta,
         )
         self.result_view.setHtml(html_content)
         self.result_view.show()
@@ -545,24 +975,32 @@ class DictPanel(QWidget):
             bar.setValue(bar.maximum())
 
     def _update_panel_height(self):
-        base_height = max(
-            88,
-            self.top_widget.sizeHint().height() + self.status_label.sizeHint().height() + 4,
-        )
-        height = base_height
+        height = max(88, self.top_widget.sizeHint().height() + self.status_label.sizeHint().height() + 4)
         if self.suggest_list.isVisible():
             height += self.suggest_list.height()
+        if self.meta_header.isVisible():
+            inner_w = _PANEL_WIDTH - 2
+            meta_h = self.meta_header.heightForWidth(inner_w) if self.meta_header.hasHeightForWidth() else self.meta_header.sizeHint().height()
+            if meta_h <= 0:
+                meta_h = self.meta_header.sizeHint().height()
+            self.meta_header.setFixedHeight(meta_h)
+            height += meta_h
         if self.result_view.isVisible():
             doc = self.result_view.document()
-            doc.setTextWidth(_PANEL_WIDTH - 48)
-            doc_height = int(doc.size().height()) + 44
-            view_height = max(130, min(480, doc_height))
+            doc.setTextWidth(_PANEL_WIDTH - 44)
+            doc_height = int(doc.size().height()) + 38
+            max_body = 420 if self.meta_header.isVisible() else 480
+            remaining = max(100, _MAX_PANEL_HEIGHT - height)
+            cap = min(max_body, remaining)
+            view_height = max(min(100, cap), min(cap, doc_height))
             self.result_view.setFixedHeight(view_height)
             height += view_height
-        self.setFixedHeight(min(660, height))
+        self.setFixedHeight(min(_MAX_PANEL_HEIGHT, height))
 
     def dismiss(self):
+        self._drag_offset = None
         self._suggest_timer.stop()
+        self._stop_voice_playback()
         had_pending = self._lookup_request is not None or self._ai_request is not None
         self._cancel_all()
         if had_pending:
@@ -586,7 +1024,6 @@ class DictPanel(QWidget):
         self._rect_state = (geo.left(), geo.top(), geo.right(), geo.bottom())
 
     def should_suppress_mouse(self, x: int, y: int) -> bool:
-        """供 pynput 非 GUI 线程调用的纯 Python 区域/激活状态判断。"""
         if not self._visible_state:
             return False
         if self._active_state:
@@ -597,6 +1034,9 @@ class DictPanel(QWidget):
     def shutdown(self):
         self._copy_reset_timer.stop()
         self.dismiss()
+        if self._voice_cache_dir.isValid():
+            self._voice_cache_dir.remove()
+        self._voice_cache.clear()
         self.close()
 
     def _cancel_lookup(self):
@@ -606,6 +1046,11 @@ class DictPanel(QWidget):
 
     def _cancel_suggest(self):
         req, self._suggest_request = self._suggest_request, None
+        if req is not None:
+            req.cancel()
+
+    def _cancel_voice(self):
+        req, self._voice_request = self._voice_request, None
         if req is not None:
             req.cancel()
 
@@ -621,9 +1066,30 @@ class DictPanel(QWidget):
     def _cancel_all(self):
         self._cancel_lookup()
         self._cancel_suggest()
+        self._cancel_voice()
         self._cancel_ai()
 
+    def _begin_drag(self, global_pos: QPoint):
+        self._dragged_at = time.monotonic()
+        wh = self.windowHandle()
+        if wh is not None and wh.startSystemMove():
+            self._drag_offset = None
+            return
+        self._drag_offset = global_pos - self.frameGeometry().topLeft()
+
     def eventFilter(self, obj, event):
+        if obj in (self.top_widget, self.badge_label, self.meta_header):
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._begin_drag(event.globalPosition().toPoint())
+                return True
+            if event.type() == QEvent.Type.MouseMove and self._drag_offset is not None:
+                if event.buttons() & Qt.MouseButton.LeftButton:
+                    self.move(event.globalPosition().toPoint() - self._drag_offset)
+                    return True
+            if event.type() == QEvent.Type.MouseButtonRelease and self._drag_offset is not None:
+                self._drag_offset = None
+                return True
+
         if obj is self.search_input and event.type() == QEvent.Type.KeyPress:
             key_event: QKeyEvent = event
             key = key_event.key()
@@ -679,8 +1145,13 @@ class DictPanel(QWidget):
         if event.type() == QEvent.Type.ActivationChange:
             active = self.isActiveWindow()
             self._sync_bounds_state(visible=self.isVisible(), active=active)
-            # 刚通过全局热键呼出时留 200ms 宽限，避免 Windows 焦点切换竞态误关面板
-            if not active and not self.pin_btn.isChecked() and (time.monotonic() - self._summoned_at) > 0.2:
+            now = time.monotonic()
+            in_grace = (
+                self._drag_offset is not None
+                or (now - self._summoned_at) <= 0.22
+                or (now - self._dragged_at) <= 0.35
+            )
+            if not active and not self.pin_btn.isChecked() and not in_grace:
                 self.dismiss()
         super().changeEvent(event)
 
@@ -693,8 +1164,13 @@ class DictPanel(QWidget):
         self._sync_bounds_state()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 58:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        pt = event.position().toPoint()
+        in_top = self.top_widget.geometry().contains(pt)
+        in_meta = self.meta_header.isVisible() and self.meta_header.geometry().contains(pt)
+        if event.button() == Qt.MouseButton.LeftButton and (in_top or in_meta):
+            self._begin_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):

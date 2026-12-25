@@ -346,6 +346,60 @@ void YoudaoDictEngine::suggest(const QString &prefix) {
     });
 }
 
+QUrl YoudaoDictEngine::buildPronunciationUrl(const QString &word, int type) {
+    const QString cleaned = word.trimmed();
+    const int voiceType = (type == 1) ? 1 : 2; // 1 = 英式，2 = 美式
+    QUrl url(QStringLiteral("https://dict.youdao.com/dictvoice"));
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("audio"), cleaned);
+    q.addQueryItem(QStringLiteral("type"), QString::number(voiceType));
+    url.setQuery(q);
+    return url;
+}
+
+void YoudaoDictEngine::fetchPronunciation(const QString &word, int type) {
+    cancelPronunciation();
+    const QString cleaned = word.trimmed();
+    if (cleaned.isEmpty())
+        return;
+    const int voiceType = (type == 1) ? 1 : 2;
+    applyProxy();
+
+    QNetworkRequest req(buildPronunciationUrl(cleaned, voiceType));
+    req.setTransferTimeout(8000);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0 (NotPowerfulTranslator/3.2)"));
+
+    QNetworkReply *reply = network_.get(req);
+    voiceReply_ = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cleaned, voiceType] {
+        const bool isCurrent = (voiceReply_ == reply);
+        if (isCurrent)
+            voiceReply_.clear();
+        const auto err = reply->error();
+        const QString errStr = reply->errorString();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+        const QByteArray audioBytes = reply->readAll();
+        reply->deleteLater();
+
+        if (!isCurrent || err == QNetworkReply::OperationCanceledError)
+            return;
+        if (err != QNetworkReply::NoError || (httpStatus != 0 && httpStatus != 200)) {
+            emit pronunciationFailed(cleaned, voiceType, QStringLiteral("获取发音失败：%1").arg(errStr));
+            return;
+        }
+        constexpr qsizetype kMaxVoiceBytes = 2 * 1024 * 1024;
+        const bool contentOk = contentType.isEmpty()
+            || contentType.startsWith(QStringLiteral("audio/"))
+            || contentType.startsWith(QStringLiteral("application/octet-stream"));
+        if (audioBytes.isEmpty() || audioBytes.size() > kMaxVoiceBytes || !contentOk) {
+            emit pronunciationFailed(cleaned, voiceType, QStringLiteral("未获取到有效音频"));
+            return;
+        }
+        emit pronunciationReady(cleaned, voiceType, audioBytes);
+    });
+}
+
 void YoudaoDictEngine::cancelLookup() {
     if (lookupReply_) {
         auto *r = lookupReply_.data();
@@ -362,7 +416,16 @@ void YoudaoDictEngine::cancelSuggest() {
     }
 }
 
+void YoudaoDictEngine::cancelPronunciation() {
+    if (voiceReply_) {
+        auto *r = voiceReply_.data();
+        voiceReply_.clear();
+        r->abort();
+    }
+}
+
 void YoudaoDictEngine::cancelAll() {
     cancelLookup();
     cancelSuggest();
+    cancelPronunciation();
 }

@@ -123,11 +123,31 @@ cat > "$APPDIR/not-powerful-translator.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Not Powerful Translator
+Name[zh_CN]=Not Powerful Translator
+GenericName=Desktop Translator & Dictionary
+GenericName[zh_CN]=桌面划词翻译与查词
 Comment=Lightweight Desktop Translator & Dictionary
+Comment[zh_CN]=轻量桌面划词翻译与查词工具
 Exec=not-powerful-translator.sh
 Icon=not-powerful-translator
-Categories=Utility;Office;
+StartupWMClass=not-powerful-translator
+StartupNotify=false
+Categories=Utility;
+Keywords=translate;dictionary;翻译;查词;词典;
 Terminal=false
+Actions=TranslateSelection;DictSelection;
+
+[Desktop Action TranslateSelection]
+Name=Translate Selection
+Name[zh_CN]=划词翻译
+Exec=not-powerful-translator.sh --translate-selection
+X-KDE-Shortcuts=Alt+Q
+
+[Desktop Action DictSelection]
+Name=Dictionary Lookup
+Name[zh_CN]=划词查词 / 查词面板
+Exec=not-powerful-translator.sh --dict-selection
+X-KDE-Shortcuts=Alt+D
 EOF
 
 if command -v convert >/dev/null 2>&1; then

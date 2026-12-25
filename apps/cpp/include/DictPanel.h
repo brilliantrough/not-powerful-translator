@@ -5,17 +5,22 @@
 #include "TransEngine/OpenAIEngine.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QPoint>
 #include <QPointer>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QWidget>
 #include <atomic>
 #include <memory>
 
 class QFrame;
+class QLabel;
+class QLayout;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QProcess;
 class QPushButton;
 class QTextBrowser;
 
@@ -30,7 +35,8 @@ public:
         const QString &dictStatus,
         const QString &aiText,
         const QString &aiStatus,
-        const QString &fontFamily);
+        const QString &fontFamily,
+        bool includeMetaHeader = true);
 
     void summon(const QString &initialQuery = {});
     void dismiss();
@@ -57,12 +63,21 @@ private slots:
     void onSuggestionPicked(QListWidgetItem *item);
     void onLookupDone(const DictEntry &entry);
     void onLookupFailed(const QString &query, const QString &error);
+    void onPronunciationReady(const QString &word, int type, const QByteArray &audioBytes);
+    void onPronunciationFailed(const QString &word, int type, const QString &error);
     void triggerLookup();
     void requestAiDetail(bool autoFallback = false);
     void copyResult();
 
 private:
     void buildUi();
+    void beginDrag(const QPoint &globalPos);
+    void updateMetaHeader();
+    void playPronunciation(const QString &word, int type);
+    void playVoiceFile(const QString &filePath, int type);
+    void stopVoicePlayback();
+    void setVoiceButtonPlaying(int type);
+    void clearLayoutItems(QLayout *layout);
     void syncBoundsState(bool visibleOverride, bool activeOverride);
     void syncBoundsState();
     void renderCard();
@@ -74,16 +89,37 @@ private:
     QPointer<TranslationReply> aiReply_;
     QTimer suggestTimer_;
     QElapsedTimer summonTimer_;
+    QElapsedTimer dragTimer_;
     bool hasSummoned_ = false;
+    bool hasDragged_ = false;
     QString fontFamily_;
 
     QFrame *card_ = nullptr;
+    QWidget *topBarWidget_ = nullptr;
+    QLabel *badgeLabel_ = nullptr;
     QLineEdit *searchInput_ = nullptr;
     QPushButton *aiBtn_ = nullptr;
     QPushButton *copyBtn_ = nullptr;
     QPushButton *pinBtn_ = nullptr;
     QListWidget *suggestList_ = nullptr;
+
+    QFrame *metaHeader_ = nullptr;
+    QLabel *headwordLabel_ = nullptr;
+    QLabel *sourceLabel_ = nullptr;
+    QWidget *phoneticRow_ = nullptr;
+    QLayout *phoneticLayout_ = nullptr;
+    QPointer<QPushButton> ukVoiceBtn_;
+    QPointer<QPushButton> usVoiceBtn_;
+    QWidget *examRow_ = nullptr;
+    QLayout *examLayout_ = nullptr;
+
     QTextBrowser *resultView_ = nullptr;
+
+    QTemporaryDir voiceCacheDir_;
+    QHash<QString, QString> voiceCache_;
+    int voiceFileSeq_ = 0;
+    QPointer<QProcess> voiceProcess_;
+    QTimer voiceUiResetTimer_;
 
     QString currentQuery_;
     bool hasEntry_ = false;

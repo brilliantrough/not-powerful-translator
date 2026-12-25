@@ -100,6 +100,65 @@ class BoundaryCheckerTests(unittest.TestCase):
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("OCR 后端目录不一致", errors[0])
 
+    def test_rejects_desktop_hostile_ctrl_sleep_and_clipboard_clobber(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root / "apps/cpp/src/mouse_selection/MouseSelection.cpp",
+                "#include <Windows.h>\n"
+                "void bad() {\n"
+                "  if (GetKeyState(VK_LBUTTON) & 0x8000) {}\n"
+                "  INPUT inputs[2] = {};\n"
+                "  inputs[0].ki.wVk = VK_CONTROL;\n"
+                "  SendInput(2, inputs, sizeof(INPUT));\n"
+                "  Sleep(100);\n"
+                "  SendInput(2, inputs, sizeof(INPUT));\n"
+                "  if (OpenClipboard(nullptr)) { GetClipboardData(CF_UNICODETEXT); CloseClipboard(); }\n"
+                "}\n",
+            )
+            _write(
+                root / "apps/python/mouse_listen.py",
+                "import time\n"
+                "from pyperclip import copy, paste\n"
+                "def bad(kb, Key):\n"
+                "    kb.press(Key.ctrl)\n"
+                "    time.sleep(0.1)\n"
+                "    kb.release(Key.ctrl)\n"
+                "def bad_ctx(kb, Key):\n"
+                "    with kb.pressed(Key.ctrl):\n"
+                "        time.sleep(0.05)\n",
+            )
+            errors = check_boundaries.check_repo(root)
+            self.assertTrue(any("GetKeyState(VK_LBUTTON)" in e for e in errors), errors)
+            self.assertTrue(any("Sleep" in e and "SendInput" in e for e in errors), errors)
+            self.assertTrue(any("VK_CONTROL" in e for e in errors), errors)
+            self.assertTrue(any("EnumClipboardFormats" in e for e in errors), errors)
+            self.assertTrue(any("pyperclip" in e for e in errors), errors)
+            self.assertEqual(sum(1 for e in errors if "按住修饰键" in e), 2, errors)
+
+    def test_accepts_atomic_sendinput_and_clipboard_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root / "apps/cpp/src/mouse_selection/MouseSelection.cpp",
+                "#include <Windows.h>\n"
+                "void good() {\n"
+                "  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) return;\n"
+                "  INPUT inputs[4] = {};\n"
+                "  inputs[0].ki.wVk = VK_LCONTROL;\n"
+                "  inputs[1].ki.wVk = 'C';\n"
+                "  inputs[2].ki.wVk = 'C'; inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;\n"
+                "  inputs[3].ki.wVk = VK_LCONTROL; inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;\n"
+                "  SendInput(4, inputs, sizeof(INPUT));\n"
+                "  if (OpenClipboard(nullptr)) {\n"
+                "    EnumClipboardFormats(0);\n"
+                "    SetClipboardData(CF_UNICODETEXT, nullptr);\n"
+                "    CloseClipboard();\n"
+                "  }\n"
+                "}\n",
+            )
+            self.assertEqual(check_boundaries.check_repo(root), [])
+
 
 class RepoHygieneCheckerTests(unittest.TestCase):
     def test_real_repo_passes(self) -> None:

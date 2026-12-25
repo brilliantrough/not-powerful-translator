@@ -12,5 +12,6 @@
         <file alias="icon-settings.svg">icon-settings.svg</file>
         <file alias="icon-more.svg">icon-more.svg</file>
         <file alias="icon-copy.svg">icon-copy.svg</file>
+        <file alias="icon-speaker.svg">icon-speaker.svg</file>
     </qresource>
 </RCC>

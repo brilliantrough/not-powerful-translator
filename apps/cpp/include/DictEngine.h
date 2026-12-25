@@ -57,23 +57,29 @@ public:
     static QVector<DictSuggestion> parseSuggestPayload(const QByteArray &rawBytes);
     static QString formatEntryPlainText(const DictEntry &entry, const QString &aiText = {});
     static QString aiDictSystemPrompt();
+    static QUrl buildPronunciationUrl(const QString &word, int type);
 
     void applyProxy();
     void lookup(const QString &word);
     void suggest(const QString &prefix);
+    void fetchPronunciation(const QString &word, int type);
     void cancelLookup();
     void cancelSuggest();
+    void cancelPronunciation();
     void cancelAll();
 
 signals:
     void lookupFinished(const DictEntry &entry);
     void lookupFailed(const QString &query, const QString &error);
     void suggestFinished(const QString &prefix, const QVector<DictSuggestion> &items);
+    void pronunciationReady(const QString &word, int type, const QByteArray &audioBytes);
+    void pronunciationFailed(const QString &word, int type, const QString &error);
 
 private:
     QNetworkAccessManager network_;
     QPointer<QNetworkReply> lookupReply_;
     QPointer<QNetworkReply> suggestReply_;
+    QPointer<QNetworkReply> voiceReply_;
 };
 
 #endif // NOT_POWERFUL_TRANSLATOR_DICTENGINE_H

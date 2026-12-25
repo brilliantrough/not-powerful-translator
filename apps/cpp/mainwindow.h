@@ -14,9 +14,11 @@
 #include <functional>
 #include <memory>
 
+#include "AppInstance.h"
 #include "DictPanel.h"
 #include "GlobalHotkey.h"
 #include "ScreenShot/ScreenShot.h"
+#include "SelectionBubble.h"
 #include "Settings.h"
 #include "SettingsWindow.h"
 #include "TransEngine/BaiduEngine.h"
@@ -45,6 +47,7 @@ public:
         std::function<void()> onTranslate,
         std::function<void()> onCopy,
         std::function<void()> onExitMinimal,
+        std::function<void(bool)> onMarkdownToggle,
         QWidget *parent = nullptr);
 
     static QString classifyStatusState(const QString &status);
@@ -52,6 +55,11 @@ public:
     void setStatus(const QString &text);
     void setInputHidden(bool hidden);
     void setMinimalist(bool enabled);
+    void setMarkdownEnabled(bool enabled);
+    void setFontSizePt(double pt);
+    void clearOutput();
+    void appendOutputChunk(const QString &chunk, bool flushImmediately = false);
+    QString rawOutputText() const;
 
     QWidget *sourcePane = nullptr;
     QFrame *paneDivider = nullptr;
@@ -66,11 +74,18 @@ public:
     QLabel *hotkeyHint = nullptr;
     QPushButton *clearBtn = nullptr;
     QPushButton *translateBtn = nullptr;
+    QPushButton *markdownBtn = nullptr;
     QPushButton *copyBtn = nullptr;
     QPushButton *exitMinimalBtn = nullptr;
 
 private:
+    void renderOutputNow();
+
     QTimer copyResetTimer_;
+    QTimer renderThrottleTimer_;
+    QString rawOutputText_;
+    bool markdownEnabled_ = true;
+    double fontSizePt_ = 12.0;
 };
 
 class MainWindow : public QMainWindow {
@@ -83,6 +98,8 @@ public:
 
     void en2zhTranslate();
     void zh2enTranslate();
+    void translateTextAutoDirection(const QString &text);
+    void handleExternalCommand(const QString &cmd, const QString &text = {});
 
 public slots:
     void display_status_result(const QString &output, const QString &status, bool en2zh);
@@ -98,6 +115,7 @@ private slots:
     void onTopToggled(bool checked);
     void hideInputToggled(bool checked);
     void minimalistToggled(bool checked);
+    void markdownRenderToggled(bool checked);
     void engineBoxChanged(int index);
     void recvFromMouseListener(const QString &text);
     void summonDictPanel();
@@ -125,11 +143,11 @@ private:
     void updateWindow();
     void refreshEngineBadges();
     void ensureEn2ZhVisible();
+    void ensureZh2EnVisible();
     void applyEditorFont();
     void applyGlobalHotkey();
     void startTranslation(const QString &text, bool en2zh);
     void cancelTranslations();
-    void setCursorFormat(QTextCursor *cursor);
 
     std::shared_ptr<BasicEngine> engine_;
     std::shared_ptr<GoogleEngine> googleEngine_;
@@ -139,15 +157,15 @@ private:
     MouseSelection *mouseListener_ = nullptr;
     ScreenCapture *screenshot_ = nullptr;
     DictPanel *dictPanel_ = nullptr;
+    SelectionBubble *selectionBubble_ = nullptr;
     GlobalHotkey *dictHotkey_ = nullptr;
+    GlobalHotkey *translateHotkey_ = nullptr;
     UpdateManager *updateManager_ = nullptr;
     QPointer<SettingsWindow> settingsWindow_;
 
     QClipboard *clipboard_ = nullptr;
     QPointer<TranslationReply> en2zhRequest_;
     QPointer<TranslationReply> zh2enRequest_;
-    QTextCursor *cursorZH_ = nullptr;
-    QTextCursor *cursorEN_ = nullptr;
 
     // 顶栏与双栏卡片控件
     QFrame *appHeader_ = nullptr;
@@ -170,6 +188,7 @@ private:
     QAction *actionMinimalist_ = nullptr;
     QAction *actionAutoCopyEn_ = nullptr;
     QAction *actionStream_ = nullptr;
+    QAction *actionMarkdownRender_ = nullptr;
     QAction *actionFontZH_ = nullptr;
     QAction *actionFontEN_ = nullptr;
     QAction *actionSetProxy_ = nullptr;

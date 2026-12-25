@@ -36,6 +36,8 @@ class SettingsManager:
                 "BAIDU_APP_ID": "xxxxxxxx",
                 "BAIDU_KEY": "xxxxxxxx",
                 "OPENAI_MODEL": "gpt-4o-mini",
+                "OPENAI_PROMPT_PRESET": "web_academic",
+                "OPENAI_CUSTOM_PROMPT": "",
             },
             "runtime_settings": {
                 "use_select_text": True,
@@ -44,6 +46,7 @@ class SettingsManager:
                 "use_hotkey": True,
                 "auto_hide": False,
                 "cancel_mouse_backstage": False,
+                "markdown_render": True,
             },
             "ocr_settings": {
                 "backend": "tesseract",

@@ -64,6 +64,7 @@ from menu.settings_manager import SettingsManager
 from menu.settings_window import SettingsWindow
 from mouse_listen import MouseListener
 from utils.func import clickFunc
+from utils.markdown_renderer import render_markdown_document
 from utils.settings import (
     ARGS_TUPLE,
     ENGINE_NAME_DICT,
@@ -128,6 +129,16 @@ def _classify_status_state(status: str) -> str:
     return "idle"
 
 
+def _should_translate_en2zh(text: str) -> bool:
+    cjk = sum(
+        1
+        for ch in text
+        if ("\u4e00" <= ch <= "\u9fff") or ("\u3400" <= ch <= "\u4dbf") or ("\uf900" <= ch <= "\ufaff")
+    )
+    latin = sum(1 for ch in text if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
+    return not (cjk > 0 and cjk * 2 >= latin)
+
+
 class _TranslatePairCard(QFrame):
     """现代双栏翻译卡片：左侧原文输入 + 右侧译文结果与状态。"""
 
@@ -140,10 +151,19 @@ class _TranslatePairCard(QFrame):
         on_translate,
         on_copy,
         on_exit_minimal,
+        on_markdown_toggled=None,
         parent=None,
     ):
         super().__init__(parent)
         self.setObjectName("translateCard")
+        self._on_markdown_toggled = on_markdown_toggled
+        self._raw_output: str = ""
+        self._markdown_enabled: bool = True
+        self._font_size_pt: float = 12.0
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(55)
+        self._render_timer.timeout.connect(self._render_output)
         self._copy_reset_timer = QTimer(self)
         self._copy_reset_timer.setSingleShot(True)
         self._copy_reset_timer.timeout.connect(self._reset_copy_state)
@@ -244,12 +264,21 @@ class _TranslatePairCard(QFrame):
         self.exit_minimal_btn.hide()
         tgt_hl.addWidget(self.exit_minimal_btn)
 
+        self.markdown_btn = QPushButton("MD", tgt_header)
+        self.markdown_btn.setObjectName("ghostMiniBtn")
+        self.markdown_btn.setCheckable(True)
+        self.markdown_btn.setChecked(True)
+        self.markdown_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.markdown_btn.setToolTip("切换 Markdown 与公式渲染 / 纯文本源码（复制始终保留原始 Markdown）")
+        self.markdown_btn.toggled.connect(self._on_markdown_btn_toggled)
+        tgt_hl.addWidget(self.markdown_btn)
+
         self.copy_btn = QPushButton("复制", tgt_header)
         self.copy_btn.setObjectName("ghostMiniBtn")
         self.copy_btn.setIcon(QIcon(":/icon-copy.svg"))
         self.copy_btn.setIconSize(QSize(14, 14))
         self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.copy_btn.setToolTip("复制译文")
+        self.copy_btn.setToolTip("复制译文（保留原始 Markdown）")
         self.copy_btn.clicked.connect(lambda: self._handle_copy(on_copy))
         tgt_hl.addWidget(self.copy_btn)
 
@@ -259,6 +288,8 @@ class _TranslatePairCard(QFrame):
 
         self.output_view = CustomTextBrowser(self.target_pane, show_floating_copy=False)
         self.output_view.setObjectName("cardOutput")
+        self.output_view.setOpenLinks(False)
+        self.output_view.setOpenExternalLinks(False)
         self.output_view.setPlaceholderText(output_placeholder)
 
         self.target_footer = QWidget(self.target_pane)
@@ -292,8 +323,65 @@ class _TranslatePairCard(QFrame):
         count = len(self.input_edit.toPlainText())
         self.char_count_label.setText(f"{count} 字符")
 
+    def _on_markdown_btn_toggled(self, checked: bool) -> None:
+        self.set_markdown_enabled(checked)
+        if self._on_markdown_toggled is not None:
+            self._on_markdown_toggled(checked)
+
+    def raw_output_text(self) -> str:
+        return self._raw_output if self._raw_output else self.output_view.toPlainText()
+
+    def clear_output(self) -> None:
+        self._render_timer.stop()
+        self._raw_output = ""
+        self.output_view.clear()
+
+    def append_output_chunk(self, chunk: str, *, flush_immediately: bool = False) -> None:
+        if chunk:
+            self._raw_output += chunk
+        if flush_immediately:
+            self._render_timer.stop()
+            self._render_output()
+        elif not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def set_markdown_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.markdown_btn.isChecked() != enabled:
+            self.markdown_btn.blockSignals(True)
+            self.markdown_btn.setChecked(enabled)
+            self.markdown_btn.blockSignals(False)
+        if self._markdown_enabled != enabled:
+            self._markdown_enabled = enabled
+            if self._raw_output:
+                self._render_timer.stop()
+                self._render_output()
+
+    def set_font_size_pt(self, pt: float) -> None:
+        self._font_size_pt = max(9.0, float(pt))
+        if self._markdown_enabled and self._raw_output:
+            self._render_output()
+
+    def _render_output(self) -> None:
+        vbar = self.output_view.verticalScrollBar()
+        was_at_bottom = vbar.value() >= vbar.maximum() - 4
+        prev_val = vbar.value()
+        if self._markdown_enabled and self._raw_output:
+            self.output_view.setHtml(
+                render_markdown_document(self._raw_output, font_size_pt=self._font_size_pt)
+            )
+        else:
+            self.output_view.setPlainText(self._raw_output)
+            if self._raw_output:
+                cursor = self.output_view.textCursor()
+                cursor.select(QTextCursor.SelectionType.Document)
+                block_format = QTextBlockFormat()
+                block_format.setLineHeight(150, QTextBlockFormat.ProportionalHeight.value)
+                cursor.setBlockFormat(block_format)
+        vbar.setValue(vbar.maximum() if was_at_bottom else min(prev_val, vbar.maximum()))
+
     def _handle_copy(self, on_copy) -> None:
-        if not self.output_view.toPlainText():
+        if not self.raw_output_text():
             return
         on_copy()
         self.copy_btn.setText("已复制")
@@ -454,6 +542,7 @@ class MainWindow(QMainWindow):
             on_translate=self.en2zhTranslate,
             on_copy=self.copyZH,
             on_exit_minimal=lambda: self.actionMinimalist_Mode.setChecked(False),
+            on_markdown_toggled=self.setMarkdownRender,
             parent=canvas_body,
         )
         self.card_zh2en = _TranslatePairCard(
@@ -464,6 +553,7 @@ class MainWindow(QMainWindow):
             on_translate=self.zh2enTranslate,
             on_copy=self.copyEN,
             on_exit_minimal=lambda: self.actionMinimalist_Mode.setChecked(False),
+            on_markdown_toggled=self.setMarkdownRender,
             parent=canvas_body,
         )
         self.inputEN = self.card_en2zh.input_edit
@@ -528,8 +618,6 @@ class MainWindow(QMainWindow):
         self.clipboard = QApplication.clipboard()
         self.address: str = ""
         self.port: int = 7890
-        self.cursorEN = self.outputEN.textCursor()
-        self.cursorZH = self.outputZH.textCursor()
         self.focused_flag: bool = False
 
     def initMenu(self):
@@ -568,6 +656,11 @@ class MainWindow(QMainWindow):
         self.actionChatGPT_Stream.setChecked(True)
         self.more_menu.addAction(self.actionChatGPT_Stream)
 
+        self.actionMarkdown_Render = QAction("译文 Markdown 与公式渲染", self)
+        self.actionMarkdown_Render.setCheckable(True)
+        self.actionMarkdown_Render.setChecked(True)
+        self.more_menu.addAction(self.actionMarkdown_Render)
+
         self.actionCancel_Mouse_Backstage = QAction("后台暂停划词监听", self)
         self.actionCancel_Mouse_Backstage.setCheckable(True)
         self.more_menu.addAction(self.actionCancel_Mouse_Backstage)
@@ -605,6 +698,7 @@ class MainWindow(QMainWindow):
         self.actionHide_Input.toggled.connect(self.hideInputChanged)
         self.actionChatGPT_Stream.toggled.connect(self.setChatGPTStream)
         self.setChatGPTStream()
+        self.actionMarkdown_Render.toggled.connect(self.setMarkdownRender)
         self.actionProxy.triggered.connect(self.setProxy)
         self.actionCheck_Proxy.triggered.connect(self.checkProxy)
         self.actionAbout.triggered.connect(self.aboutPopup)
@@ -738,8 +832,7 @@ class MainWindow(QMainWindow):
             self.card_zh2en.set_status("请输入要翻译的中文")
             return
         self.card_zh2en.set_status("正在翻译…")
-        self.outputEN.setText("")
-        self.setCursorFormat(self.cursorEN)
+        self.card_zh2en.clear_output()
         self.zh2en.translate(self.engine, text)
 
     def en2zhTranslate(self):
@@ -748,8 +841,7 @@ class MainWindow(QMainWindow):
             self.card_en2zh.set_status("请输入要翻译的英文")
             return
         self.card_en2zh.set_status("正在翻译…")
-        self.outputZH.setText("")
-        self.setCursorFormat(self.cursorZH)
+        self.card_en2zh.clear_output()
         self.en2zh.translate(self.engine, text)
 
     def translateAll(self):
@@ -761,12 +853,22 @@ class MainWindow(QMainWindow):
             self._mode_buttons[0].setChecked(True)
             self._on_mode_selected(0)
 
+    def _ensure_zh2en_visible(self) -> None:
+        if self._current_mode == 0:
+            self._mode_buttons[1].setChecked(True)
+            self._on_mode_selected(1)
+
     def translateSelectedText(self, text):
         if self.closing or self.screenshot.busy or self.dict_panel.isActiveWindow():
             return
-        self._ensure_en2zh_visible()
-        self.inputEN.setPlainText(text)
-        self.en2zhTranslate()
+        if _should_translate_en2zh(text):
+            self._ensure_en2zh_visible()
+            self.inputEN.setPlainText(text)
+            self.en2zhTranslate()
+        else:
+            self._ensure_zh2en_visible()
+            self.inputZH.setPlainText(text)
+            self.zh2enTranslate()
 
     def setGoogleEngine(self):
         self.engine = Engine.GOOGLE
@@ -839,14 +941,16 @@ class MainWindow(QMainWindow):
 
     @Slot(str, str)
     def getOutputZH(self, result: str, status: str):
-        self.cursorZH.insertText(result)
+        self.card_en2zh.append_output_chunk(result, flush_immediately=(status != "正在翻译…"))
         self.card_en2zh.set_status(status)
 
     @Slot(str, str)
     def getOutputEN(self, result: str, status: str):
-        self.cursorEN.insertText(result)
+        is_final = status != "正在翻译…"
+        self.card_zh2en.append_output_chunk(result, flush_immediately=is_final)
         self.card_zh2en.set_status(status)
-        self.autoCopyEN()
+        if is_final and self.card_zh2en.raw_output_text():
+            self.autoCopyEN()
 
     def onTopToggled(self, checked: bool):
         self.onTopBtn.setIcon(QIcon(":/icon-pin-active.svg" if checked else ":/icon-pin.svg"))
@@ -878,16 +982,21 @@ class MainWindow(QMainWindow):
             self.copyEN()
 
     def copyZH(self):
-        self.clipboard.setText(self.outputZH.toPlainText())
+        self.clipboard.setText(self.card_en2zh.raw_output_text())
 
     def copyEN(self):
-        self.clipboard.setText(self.outputEN.toPlainText())
+        self.clipboard.setText(self.card_zh2en.raw_output_text())
 
-    def setCursorFormat(self, cursor):
-        cursor.movePosition(QTextCursor.Start)
-        block_format = QTextBlockFormat()
-        block_format.setLineHeight(150, QTextBlockFormat.ProportionalHeight.value)
-        cursor.setBlockFormat(block_format)
+    def setMarkdownRender(self, enabled: bool):
+        enabled = bool(enabled)
+        Settings.MARKDOWN_RENDER = enabled
+        self.settings_manager.set_setting("runtime_settings", "markdown_render", enabled)
+        if hasattr(self, "actionMarkdown_Render") and self.actionMarkdown_Render.isChecked() != enabled:
+            self.actionMarkdown_Render.blockSignals(True)
+            self.actionMarkdown_Render.setChecked(enabled)
+            self.actionMarkdown_Render.blockSignals(False)
+        self.card_en2zh.set_markdown_enabled(enabled)
+        self.card_zh2en.set_markdown_enabled(enabled)
 
     def setChatGPTStream(self):
         Settings.STREAM = self.actionChatGPT_Stream.isChecked()
@@ -982,7 +1091,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def sst_finished_slot(self):
         self.inputEN.setPlainText(self.screenshot.text_todo)
-        self.outputZH.setPlainText(self.screenshot.text_trans)
+        self.card_en2zh.clear_output()
+        self.card_en2zh.append_output_chunk(self.screenshot.text_trans, flush_immediately=True)
         self.card_en2zh.set_status("截图翻译完成")
         RuntimeSettings.AUTO_HIDE = self.auto_hide_flag
         RuntimeSettings.USE_MOUSE_LISTEN = self.mouse_listen_flag
@@ -1124,10 +1234,13 @@ class MainWindow(QMainWindow):
         self.onTopBtn.setChecked(bool(WindowSettings.ALWAYS_ON_TOP))
         self.actionHide_Input.setChecked(bool(WindowSettings.HIDE_INPUT))
         font_size = self.settings_manager.get_setting("general_settings", "font_size", 12)
-        editor_font = make_ui_font(max(10, min(28, int(font_size if font_size is not None else 12))))
+        font_pt = max(10, min(28, int(font_size if font_size is not None else 12)))
+        editor_font = make_ui_font(font_pt)
         for editor in (self.inputEN, self.inputZH, self.outputEN, self.outputZH):
             editor.setFont(editor_font)
             editor.document().setDefaultFont(editor_font)
+        self.card_en2zh.set_font_size_pt(float(font_pt))
+        self.card_zh2en.set_font_size_pt(float(font_pt))
         engine_name = self.settings_manager.get_setting("service_settings", "translation_engine", "Google")
         self.engineBox.setCurrentIndex(ENGINE_NAME_DICT.get(engine_name, Engine.GOOGLE))
         self.selectEngine()
@@ -1159,6 +1272,8 @@ class MainWindow(QMainWindow):
         self.actionCancel_Mouse_Backstage.setChecked(
             bool(RuntimeSettings.CANCEL_MOUSE_BACKSTAGE)
         )
+        md_val = self.settings_manager.get_setting("runtime_settings", "markdown_render", True)
+        self.setMarkdownRender(True if md_val is None else bool(md_val))
 
     def updateServiceSettings(self):
         self.screenshot.ocr_backend = self.settings_manager.get_setting(
@@ -1166,6 +1281,13 @@ class MainWindow(QMainWindow):
         )
         Settings.OPENAI_MODEL = self.settings_manager.get_setting(
             "service_settings", "OPENAI_MODEL"
+        )
+        Settings.OPENAI_PROMPT_PRESET = (
+            self.settings_manager.get_setting("service_settings", "OPENAI_PROMPT_PRESET", "web_academic")
+            or "web_academic"
+        )
+        Settings.OPENAI_CUSTOM_PROMPT = (
+            self.settings_manager.get_setting("service_settings", "OPENAI_CUSTOM_PROMPT", "") or ""
         )
         Settings.OPENAI_API_KEY = self.settings_manager.get_setting(
             "service_settings", "OPENAI_API_KEY"

@@ -45,6 +45,18 @@ CPP_ELSE_RE = re.compile(r"^\s*#\s*(?:else|elif)\b")
 CPP_ENDIF_RE = re.compile(r"^\s*#\s*endif\b")
 CPP_WIN_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]windows\.h[>"]', re.IGNORECASE)
 CPP_FORBIDDEN_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"](?:cpr|curl)/', re.IGNORECASE)
+CPP_SPLIT_SENDINPUT_SLEEP_RE = re.compile(
+    r"\bSendInput\s*\([^;]*;[^}]*?\b(?:Sleep|sleep_for|msleep)\s*\([^;]*;[^}]*?\bSendInput\s*\(",
+    re.DOTALL,
+)
+CPP_GENERIC_VK_CTRL_RE = re.compile(r"\.wVk\s*=\s*VK_CONTROL\b")
+CPP_GETKEYSTATE_LBUTTON_RE = re.compile(r"\bGetKeyState\s*\(\s*VK_LBUTTON\s*\)")
+PY_MODIFIER_KEYS = {
+    "ctrl", "ctrl_l", "ctrl_r",
+    "alt", "alt_l", "alt_r", "alt_gr",
+    "shift", "shift_l", "shift_r",
+    "cmd", "cmd_l", "cmd_r",
+}
 
 
 def _strip_cmake_comment(line: str) -> str:
@@ -112,6 +124,73 @@ def _check_python_imports(root: Path) -> list[str]:
                             f"{rel}:{node.lineno}: 截图层禁止依赖 `{hit}`；"
                             "capture/portal 仅负责取图，OCR 与翻译编排留在 Screenshot.py / OCR/。"
                         )
+                if rel == "apps/python/mouse_listen.py" and head == "pyperclip":
+                    errors.append(
+                        f"{rel}:{node.lineno}: 划词监听禁止使用 `pyperclip`（纯文本恢复会销毁用户剪贴板中的图片/文件/富文本）；"
+                        "Windows 请走 UIA + 多格式剪贴板快照，Linux 走原生主选区。"
+                    )
+
+        errors.extend(_check_python_modifier_sleep(tree, rel))
+    return errors
+
+
+def _call_name(node: ast.Call) -> str:
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
+
+
+def _modifier_arg_name(call: ast.Call) -> str | None:
+    if not call.args:
+        return None
+    arg = call.args[0]
+    if isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name) and arg.value.id == "Key":
+        if arg.attr in PY_MODIFIER_KEYS:
+            return arg.attr
+    return None
+
+
+def _scan_stmts_for_modifier_sleep(stmts: list[ast.stmt], rel: str, held: set[str], errors: list[str]) -> None:
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            name = _call_name(stmt.value)
+            mod = _modifier_arg_name(stmt.value)
+            if name == "press" and mod:
+                held.add(mod)
+            elif name == "release" and mod:
+                held.discard(mod)
+            elif name in {"sleep", "msleep"} and held:
+                errors.append(
+                    f"{rel}:{stmt.lineno}: 禁止在按住修饰键（{', '.join(sorted(held))}）期间调用 `{name}()`；"
+                    "这会造成宿主按键粘连（如滚轮触发浏览器缩放），请改用无按键原生接口或单次原子 SendInput。"
+                )
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            with_held = set(held)
+            for item in stmt.items:
+                if isinstance(item.context_expr, ast.Call) and _call_name(item.context_expr) == "pressed":
+                    mod = _modifier_arg_name(item.context_expr)
+                    if mod:
+                        with_held.add(mod)
+            _scan_stmts_for_modifier_sleep(stmt.body, rel, with_held, errors)
+            continue
+        for attr in ("body", "orelse", "finalbody"):
+            sub = getattr(stmt, attr, None)
+            if isinstance(sub, list) and sub and all(isinstance(x, ast.stmt) for x in sub):
+                _scan_stmts_for_modifier_sleep(sub, rel, set(held), errors)
+        if isinstance(stmt, ast.Try):
+            for handler in stmt.handlers:
+                _scan_stmts_for_modifier_sleep(handler.body, rel, set(held), errors)
+
+
+def _check_python_modifier_sleep(tree: ast.AST, rel: str) -> list[str]:
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _scan_stmts_for_modifier_sleep(node.body, rel, set(), errors)
     return errors
 
 
@@ -159,6 +238,34 @@ def _check_cpp_sources(root: Path) -> list[str]:
                     f"{rel}:{lineno}: 跨平台 C++ 文件禁止无条件包含 `<Windows.h>`；"
                     "请移至 CMake `if(WIN32)` 专用源文件或放入 `#ifdef Q_OS_WIN` 分支。"
                 )
+
+        stripped = _strip_cpp_comments(path.read_text(encoding="utf-8", errors="replace"))
+        if CPP_GETKEYSTATE_LBUTTON_RE.search(stripped):
+            errors.append(
+                f"{rel}: 禁止使用线程局部 `GetKeyState(VK_LBUTTON)` 检测全局划词状态；"
+                "请使用 `WH_MOUSE_LL` 钩子或 `GetAsyncKeyState`。"
+            )
+        if re.search(r"\bOpenClipboard\s*\(", stripped) and not re.search(r"\bCloseClipboard\s*\(", stripped):
+            errors.append(f"{rel}: 调用 `OpenClipboard` 必须配对调用 `CloseClipboard`（建议使用 RAII 守卫）。")
+        if re.search(r"\bSendInput\s*\(", stripped):
+            if CPP_SPLIT_SENDINPUT_SLEEP_RE.search(stripped):
+                errors.append(
+                    f"{rel}: 禁止在拆分的两段 `SendInput` 之间插入 `Sleep`/`sleep_for` 滞留修饰键；"
+                    "请合并为单次原子 `SendInput`（先松功能键、再松 `VK_LCONTROL`）。"
+                )
+            if CPP_GENERIC_VK_CTRL_RE.search(stripped):
+                errors.append(
+                    f"{rel}: `SendInput` 禁止使用通用 `VK_CONTROL`；"
+                    "请显式使用带扫描码的 `VK_LCONTROL` / `VK_RCONTROL` 并在同一次原子提交中释放。"
+                )
+            if re.search(r"\b(?:OpenClipboard|GetClipboardData)\s*\(", stripped):
+                if not (
+                    re.search(r"\bEnumClipboardFormats\s*\(", stripped)
+                    and re.search(r"\bSetClipboardData\s*\(", stripped)
+                ):
+                    errors.append(
+                        f"{rel}: 通过 `SendInput` 模拟复制读取剪贴板时，必须使用 `EnumClipboardFormats` + `SetClipboardData` 完整备份并恢复用户原有剪贴板。"
+                    )
     return errors
 
 

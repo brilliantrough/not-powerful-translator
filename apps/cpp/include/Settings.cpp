@@ -13,6 +13,8 @@ int Settings::PROXY_PORT = 0;
 std::string Settings::OPENAI_BASE_URL;
 std::string Settings::OPENAI_API_KEY;
 std::string Settings::OPENAI_MODEL = "gpt-4o-mini";
+std::string Settings::OPENAI_PROMPT_PRESET = "web_academic";
+std::string Settings::OPENAI_CUSTOM_PROMPT;
 std::string Settings::BAIDU_APPID;
 std::string Settings::BAIDU_KEY;
 bool Settings::first_flag = true;
@@ -24,10 +26,13 @@ std::pair<int, int> Settings::SIZE = {840, 480};
 std::string Settings::PREFFERED_ENGINE = "Google";
 bool Settings::HIDE_INPUT_FLAG = false;
 bool Settings::USE_SELECT_TEXT = true;
+bool Settings::SHOW_SELECTION_BUBBLE = true;
 bool Settings::AUTO_COPY_EN = true;
 bool Settings::STREAM_OUTPUT = true;
+bool Settings::MARKDOWN_RENDER = true;
 int Settings::FONT_SIZE = 12;
 std::string Settings::DICT_HOTKEY = "Alt+D";
+std::string Settings::TRANSLATE_HOTKEY = "Alt+Q";
 bool Settings::AUTO_CHECK_UPDATE = true;
 std::string Settings::SKIPPED_UPDATE_VERSION;
 std::string Settings::OCR_BACKEND = "tesseract";
@@ -114,6 +119,8 @@ void Settings::read_settings() {
             {"OPENAI_BASE_URL", ""},
             {"OPENAI_API_KEY", ""},
             {"OPENAI_MODEL", "gpt-4o-mini"},
+            {"OPENAI_PROMPT_PRESET", "web_academic"},
+            {"OPENAI_CUSTOM_PROMPT", ""},
             {"BAIDU_APPID", ""},
             {"BAIDU_KEY", ""},
             {"SIZE", {{"width", 840}, {"height", 480}}},
@@ -123,10 +130,13 @@ void Settings::read_settings() {
             {"PREFFERED_ENGINE", "Google"},
             {"HIDE_INPUT_FLAG", false},
             {"USE_SELECT_TEXT", true},
+            {"SHOW_SELECTION_BUBBLE", true},
             {"AUTO_COPY_EN", true},
             {"STREAM_OUTPUT", true},
+            {"MARKDOWN_RENDER", true},
             {"FONT_SIZE", 12},
             {"DICT_HOTKEY", "Alt+D"},
+            {"TRANSLATE_HOTKEY", "Alt+Q"},
             {"AUTO_CHECK_UPDATE", true},
             {"SKIPPED_UPDATE_VERSION", ""},
             {"OCR_BACKEND", "tesseract"},
@@ -152,6 +162,12 @@ void Settings::read_settings() {
     OPENAI_MODEL = string_value(data, "OPENAI_MODEL", "gpt-4o-mini");
     if (OPENAI_MODEL.empty())
         OPENAI_MODEL = "gpt-4o-mini";
+    OPENAI_PROMPT_PRESET = string_value(data, "OPENAI_PROMPT_PRESET", "web_academic");
+    if (OPENAI_PROMPT_PRESET.empty())
+        OPENAI_PROMPT_PRESET = "web_academic";
+    OPENAI_CUSTOM_PROMPT = (data.is_object() && data.contains("OPENAI_CUSTOM_PROMPT") && data["OPENAI_CUSTOM_PROMPT"].is_string())
+        ? data["OPENAI_CUSTOM_PROMPT"].get<std::string>()
+        : std::string{};
     BAIDU_APPID = string_value(data, "BAIDU_APPID");
     BAIDU_KEY = string_value(data, "BAIDU_KEY");
 
@@ -169,12 +185,17 @@ void Settings::read_settings() {
     PREFFERED_ENGINE = string_value(data, "PREFFERED_ENGINE", "Google");
     HIDE_INPUT_FLAG = bool_value(data, "HIDE_INPUT_FLAG", false);
     USE_SELECT_TEXT = bool_value(data, "USE_SELECT_TEXT", true);
+    SHOW_SELECTION_BUBBLE = bool_value(data, "SHOW_SELECTION_BUBBLE", true);
     AUTO_COPY_EN = bool_value(data, "AUTO_COPY_EN", true);
     STREAM_OUTPUT = bool_value(data, "STREAM_OUTPUT", true);
+    MARKDOWN_RENDER = bool_value(data, "MARKDOWN_RENDER", true);
     FONT_SIZE = std::clamp(int_value(data, "FONT_SIZE", 12), 10, 28);
     DICT_HOTKEY = string_value(data, "DICT_HOTKEY", "Alt+D");
     if (DICT_HOTKEY.empty())
         DICT_HOTKEY = "Alt+D";
+    TRANSLATE_HOTKEY = string_value(data, "TRANSLATE_HOTKEY", "Alt+Q");
+    if (TRANSLATE_HOTKEY.empty())
+        TRANSLATE_HOTKEY = "Alt+Q";
     AUTO_CHECK_UPDATE = bool_value(data, "AUTO_CHECK_UPDATE", true);
     SKIPPED_UPDATE_VERSION = string_value(data, "SKIPPED_UPDATE_VERSION");
     OCR_BACKEND = string_value(data, "OCR_BACKEND", "tesseract");
@@ -191,6 +212,8 @@ void Settings::write_settings() {
     data["OPENAI_BASE_URL"] = OPENAI_BASE_URL;
     data["OPENAI_API_KEY"] = OPENAI_API_KEY;
     data["OPENAI_MODEL"] = OPENAI_MODEL;
+    data["OPENAI_PROMPT_PRESET"] = OPENAI_PROMPT_PRESET;
+    data["OPENAI_CUSTOM_PROMPT"] = OPENAI_CUSTOM_PROMPT;
     data["BAIDU_APPID"] = BAIDU_APPID;
     data["BAIDU_KEY"] = BAIDU_KEY;
     data["PROXY_FLAG"] = PROXY_FLAG;
@@ -200,10 +223,13 @@ void Settings::write_settings() {
     data["PREFFERED_ENGINE"] = PREFFERED_ENGINE;
     data["HIDE_INPUT_FLAG"] = HIDE_INPUT_FLAG;
     data["USE_SELECT_TEXT"] = USE_SELECT_TEXT;
+    data["SHOW_SELECTION_BUBBLE"] = SHOW_SELECTION_BUBBLE;
     data["AUTO_COPY_EN"] = AUTO_COPY_EN;
     data["STREAM_OUTPUT"] = STREAM_OUTPUT;
+    data["MARKDOWN_RENDER"] = MARKDOWN_RENDER;
     data["FONT_SIZE"] = FONT_SIZE;
     data["DICT_HOTKEY"] = DICT_HOTKEY;
+    data["TRANSLATE_HOTKEY"] = TRANSLATE_HOTKEY;
     data["AUTO_CHECK_UPDATE"] = AUTO_CHECK_UPDATE;
     data["SKIPPED_UPDATE_VERSION"] = SKIPPED_UPDATE_VERSION;
     data["OCR_BACKEND"] = OCR_BACKEND;

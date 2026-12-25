@@ -15,6 +15,7 @@ from utils.trans_engine.network import NetworkEngine
 
 YOUDAO_DICT_URL = "https://dict.youdao.com/jsonapi_s"
 YOUDAO_SUGGEST_URL = "https://dict.youdao.com/suggest"
+YOUDAO_VOICE_URL = "https://dict.youdao.com/dictvoice"
 USER_AGENT = b"Mozilla/5.0"
 
 DICT_AI_PROMPT = (
@@ -425,12 +426,79 @@ class YoudaoSuggestRequest(QObject):
         self._finish([])
 
 
+def build_youdao_voice_url(word: str, voice_type: int = 2) -> QUrl:
+    """构建有道词典语音 URL（type=1 英式，type=2 美式）。"""
+    vtype = 1 if voice_type == 1 else 2
+    url = QUrl(YOUDAO_VOICE_URL)
+    params = QUrlQuery()
+    params.addQueryItem("audio", (word or "").strip())
+    params.addQueryItem("type", str(vtype))
+    url.setQuery(params)
+    return url
+
+
+class YoudaoVoiceRequest(QObject):
+    finished = Signal(bytes, str)
+
+    def __init__(self, engine: YoudaoDictEngine, word: str, voice_type: int = 2):
+        super().__init__(engine)
+        self.stopped = False
+        request = QNetworkRequest(build_youdao_voice_url(word, voice_type))
+        request.setTransferTimeout(8000)
+        request.setRawHeader(b"User-Agent", USER_AGENT)
+        self.reply = engine.network.get(request)
+        self.reply.finished.connect(self._on_finished)
+
+    def _on_finished(self):
+        if self.stopped:
+            return
+        reply = self.reply
+        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute) or 0
+        content_type = str(reply.header(QNetworkRequest.KnownHeaders.ContentTypeHeader) or "").lower()
+        raw = bytes(reply.readAll())
+        if reply.error() != QNetworkReply.NetworkError.NoError or (status and status != 200):
+            msg = f"HTTP {status}" if status else reply.errorString()
+            self._finish(b"", f"获取发音失败：{msg}")
+            return
+        content_ok = (
+            not content_type
+            or content_type.startswith("audio/")
+            or content_type.startswith("application/octet-stream")
+        )
+        if not raw or len(raw) > 2 * 1024 * 1024 or not content_ok:
+            self._finish(b"", "未获取到有效音频")
+            return
+        self._finish(raw, "成功")
+
+    def _release(self):
+        reply, self.reply = self.reply, None
+        if reply is not None:
+            reply.finished.disconnect(self._on_finished)
+            if not reply.isFinished():
+                reply.abort()
+            reply.deleteLater()
+
+    def _finish(self, audio: bytes, status: str):
+        if self.stopped:
+            return
+        self.stopped = True
+        self._release()
+        self.finished.emit(audio, status)
+        self.deleteLater()
+
+    def cancel(self):
+        self._finish(b"", "已取消")
+
+
 class YoudaoDictEngine(NetworkEngine):
     def lookup(self, query: str) -> YoudaoLookupRequest:
         return YoudaoLookupRequest(self, query)
 
     def suggest(self, prefix: str) -> YoudaoSuggestRequest:
         return YoudaoSuggestRequest(self, prefix)
+
+    def fetch_voice(self, word: str, voice_type: int = 2) -> YoudaoVoiceRequest:
+        return YoudaoVoiceRequest(self, word, voice_type)
 
 
 def has_configured_openai_key(settings_manager) -> bool:
@@ -458,6 +526,7 @@ __all__ = [
     "DictPhrase",
     "DictSense",
     "YoudaoDictEngine",
+    "build_youdao_voice_url",
     "create_ai_dict_engine",
     "format_entry_plain_text",
     "has_configured_openai_key",

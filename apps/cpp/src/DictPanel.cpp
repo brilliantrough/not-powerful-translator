@@ -1,34 +1,123 @@
 #include "DictPanel.h"
 
+#include "MarkdownRenderer.h"
 #include "Settings.h"
 #include "UiTheme.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QCursor>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
+#include <QStandardPaths>
+#include <QStyle>
 #include <QTextBrowser>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <mmsystem.h>
 #endif
 
 namespace {
 
 constexpr int kPanelWidth = 660;
+constexpr int kMaxVoiceCacheEntries = 64;
+
+bool hasAsciiLetters(const QString &text) {
+    for (const QChar ch : text) {
+        const ushort code = ch.unicode();
+        if ((code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z'))
+            return true;
+    }
+    return false;
+}
+
+// 轻量自动换行流式布局，用于音标与考试等级独立胶囊标签
+class FlowLayout final : public QLayout {
+public:
+    explicit FlowLayout(QWidget *parent = nullptr, int hSpacing = 6, int vSpacing = 6)
+        : QLayout(parent), hSpace_(hSpacing), vSpace_(vSpacing) {
+        setContentsMargins(0, 0, 0, 0);
+    }
+
+    ~FlowLayout() override {
+        while (auto *item = takeAt(0))
+            delete item;
+    }
+
+    void addItem(QLayoutItem *item) override { items_.append(item); }
+    int count() const override { return items_.size(); }
+    QLayoutItem *itemAt(int index) const override { return items_.value(index); }
+    QLayoutItem *takeAt(int index) override {
+        return (index >= 0 && index < items_.size()) ? items_.takeAt(index) : nullptr;
+    }
+    Qt::Orientations expandingDirections() const override { return {}; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override {
+        return doLayout(QRect(0, 0, width, 0), true);
+    }
+    void setGeometry(const QRect &rect) override {
+        QLayout::setGeometry(rect);
+        doLayout(rect, false);
+    }
+    QSize sizeHint() const override { return minimumSize(); }
+    QSize minimumSize() const override {
+        QSize size;
+        for (const QLayoutItem *item : items_)
+            size = size.expandedTo(item->minimumSize());
+        const QMargins m = contentsMargins();
+        size += QSize(m.left() + m.right(), m.top() + m.bottom());
+        return size;
+    }
+
+private:
+    int doLayout(const QRect &rect, bool testOnly) const {
+        const QMargins m = contentsMargins();
+        const QRect effective = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+        int x = effective.x();
+        int y = effective.y();
+        int lineHeight = 0;
+
+        for (QLayoutItem *item : items_) {
+            const QSize hint = item->sizeHint();
+            int nextX = x + hint.width() + hSpace_;
+            if (nextX - hSpace_ > effective.right() + 1 && lineHeight > 0) {
+                x = effective.x();
+                y += lineHeight + vSpace_;
+                nextX = x + hint.width() + hSpace_;
+                lineHeight = 0;
+            }
+            if (!testOnly)
+                item->setGeometry(QRect(QPoint(x, y), hint));
+            x = nextX;
+            lineHeight = std::max(lineHeight, hint.height());
+        }
+        return y + lineHeight - rect.y() + m.bottom();
+    }
+
+    QList<QLayoutItem *> items_;
+    int hSpace_;
+    int vSpace_;
+};
 
 QString buildCardStylesheet() {
     return QStringLiteral(R"QSS(
@@ -36,6 +125,9 @@ QFrame#dictCard {
     background-color: #ffffff;
     border: 1px solid #d4d4d8;
     border-radius: 0px;
+}
+QWidget#dictTopBar {
+    background-color: #ffffff;
 }
 QLabel#dictBadge {
     background-color: #eff6ff;
@@ -94,13 +186,61 @@ QListWidget#dictSuggest::item:hover {
     background-color: #eff6ff;
     color: #1d4ed8;
 }
-QTextBrowser#dictResult {
+QFrame#dictMetaHeader {
+    background-color: #fafafa;
     border: none;
     border-top: 1px solid #eceef2;
+    border-bottom: 1px solid #eceef2;
+}
+QLabel#dictHeadword {
+    color: #18181b;
+    font-size: 22px;
+    font-weight: 700;
+}
+QLabel#dictSourceChip {
+    background-color: #f4f4f5;
+    color: #71717a;
+    border: 1px solid #e4e4e7;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+}
+QPushButton#dictPhoneticBtn {
+    background-color: #ffffff;
+    color: #27272a;
+    border: 1px solid #e4e4e7;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+}
+QPushButton#dictPhoneticBtn:hover {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border-color: #93c5fd;
+}
+QPushButton#dictPhoneticBtn[playing="true"] {
+    background-color: #dbeafe;
+    color: #1d4ed8;
+    border-color: #60a5fa;
+}
+QLabel#dictExamPill {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+    padding: 2px 9px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QTextBrowser#dictResult {
+    border: none;
     background-color: #ffffff;
     color: #18181b;
     padding: 12px 18px 16px 18px;
     border-radius: 0px;
+}
+QTextBrowser#dictResult[hasMetaHeader="false"] {
+    border-top: 1px solid #eceef2;
 }
 )QSS");
 }
@@ -116,10 +256,15 @@ DictPanel::DictPanel(std::shared_ptr<OpenAIEngine> openaiEngine, QWidget *parent
     connect(dictEngine_, &YoudaoDictEngine::lookupFinished, this, &DictPanel::onLookupDone);
     connect(dictEngine_, &YoudaoDictEngine::lookupFailed, this, &DictPanel::onLookupFailed);
     connect(dictEngine_, &YoudaoDictEngine::suggestFinished, this, &DictPanel::onSuggestReady);
+    connect(dictEngine_, &YoudaoDictEngine::pronunciationReady, this, &DictPanel::onPronunciationReady);
+    connect(dictEngine_, &YoudaoDictEngine::pronunciationFailed, this, &DictPanel::onPronunciationFailed);
 
     suggestTimer_.setSingleShot(true);
     suggestTimer_.setInterval(180);
     connect(&suggestTimer_, &QTimer::timeout, this, &DictPanel::fireSuggest);
+
+    voiceUiResetTimer_.setSingleShot(true);
+    connect(&voiceUiResetTimer_, &QTimer::timeout, this, [this] { setVoiceButtonPlaying(0); });
 
     buildUi();
     setStyleSheet(buildCardStylesheet());
@@ -142,44 +287,53 @@ void DictPanel::buildUi() {
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
 
-    auto *topBar = new QHBoxLayout();
+    topBarWidget_ = new QWidget(card_);
+    topBarWidget_->setObjectName(QStringLiteral("dictTopBar"));
+    topBarWidget_->setCursor(Qt::OpenHandCursor);
+    topBarWidget_->installEventFilter(this);
+
+    auto *topBar = new QHBoxLayout(topBarWidget_);
     topBar->setContentsMargins(16, 12, 14, 12);
     topBar->setSpacing(8);
 
-    auto *badge = new QLabel(tr("词典"), card_);
-    badge->setObjectName(QStringLiteral("dictBadge"));
-    topBar->addWidget(badge);
+    badgeLabel_ = new QLabel(tr("词典"), topBarWidget_);
+    badgeLabel_->setObjectName(QStringLiteral("dictBadge"));
+    badgeLabel_->setCursor(Qt::OpenHandCursor);
+    badgeLabel_->setToolTip(tr("按住此处或顶栏空白处可拖动查词面板"));
+    badgeLabel_->installEventFilter(this);
+    topBar->addWidget(badgeLabel_);
 
-    searchInput_ = new QLineEdit(card_);
+    searchInput_ = new QLineEdit(topBarWidget_);
     searchInput_->setObjectName(QStringLiteral("dictInput"));
     searchInput_->setPlaceholderText(tr("输入英文或中文词汇，Enter 查词 · Esc 关闭"));
+    searchInput_->setCursor(Qt::IBeamCursor);
     searchInput_->installEventFilter(this);
     connect(searchInput_, &QLineEdit::textChanged, this, &DictPanel::onTextChanged);
     connect(searchInput_, &QLineEdit::returnPressed, this, &DictPanel::triggerLookup);
     topBar->addWidget(searchInput_, 1);
 
-    aiBtn_ = new QPushButton(tr("AI 深化"), card_);
+    aiBtn_ = new QPushButton(tr("AI 深化"), topBarWidget_);
     aiBtn_->setObjectName(QStringLiteral("dictActionBtn"));
     aiBtn_->setToolTip(tr("用已配置的 OpenAI 模型补充用法辨析与地道例句"));
     aiBtn_->setCursor(Qt::PointingHandCursor);
     connect(aiBtn_, &QPushButton::clicked, this, [this] { requestAiDetail(false); });
     topBar->addWidget(aiBtn_);
 
-    copyBtn_ = new QPushButton(tr("复制"), card_);
+    copyBtn_ = new QPushButton(tr("复制"), topBarWidget_);
     copyBtn_->setObjectName(QStringLiteral("dictActionBtn"));
     copyBtn_->setToolTip(tr("复制当前释义 (Ctrl+Shift+C)"));
     copyBtn_->setCursor(Qt::PointingHandCursor);
     connect(copyBtn_, &QPushButton::clicked, this, &DictPanel::copyResult);
     topBar->addWidget(copyBtn_);
 
-    pinBtn_ = new QPushButton(tr("固定"), card_);
+    pinBtn_ = new QPushButton(tr("固定"), topBarWidget_);
     pinBtn_->setObjectName(QStringLiteral("dictActionBtn"));
     pinBtn_->setCheckable(true);
     pinBtn_->setToolTip(tr("固定面板，失焦时不自动隐藏"));
     pinBtn_->setCursor(Qt::PointingHandCursor);
     topBar->addWidget(pinBtn_);
 
-    cardLayout->addLayout(topBar);
+    cardLayout->addWidget(topBarWidget_);
 
     suggestList_ = new QListWidget(card_);
     suggestList_->setObjectName(QStringLiteral("dictSuggest"));
@@ -189,8 +343,47 @@ void DictPanel::buildUi() {
     suggestList_->hide();
     cardLayout->addWidget(suggestList_);
 
+    // 原生词头 + 音标胶囊 + 考试等级独立分块胶囊区（规避 QTextDocument 忽略 span padding/margin/radius）
+    metaHeader_ = new QFrame(card_);
+    metaHeader_->setObjectName(QStringLiteral("dictMetaHeader"));
+    metaHeader_->setCursor(Qt::OpenHandCursor);
+    metaHeader_->installEventFilter(this);
+    auto *metaLayout = new QVBoxLayout(metaHeader_);
+    metaLayout->setContentsMargins(18, 12, 18, 12);
+    metaLayout->setSpacing(8);
+
+    auto *titleRow = new QHBoxLayout();
+    titleRow->setContentsMargins(0, 0, 0, 0);
+    titleRow->setSpacing(10);
+    headwordLabel_ = new QLabel(metaHeader_);
+    headwordLabel_->setObjectName(QStringLiteral("dictHeadword"));
+    headwordLabel_->setWordWrap(true);
+    headwordLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    headwordLabel_->setCursor(Qt::IBeamCursor);
+    titleRow->addWidget(headwordLabel_, 1);
+
+    sourceLabel_ = new QLabel(metaHeader_);
+    sourceLabel_->setObjectName(QStringLiteral("dictSourceChip"));
+    titleRow->addWidget(sourceLabel_, 0, Qt::AlignTop);
+    metaLayout->addLayout(titleRow);
+
+    phoneticRow_ = new QWidget(metaHeader_);
+    phoneticLayout_ = new FlowLayout(phoneticRow_, 8, 6);
+    phoneticRow_->hide();
+    metaLayout->addWidget(phoneticRow_);
+
+    examRow_ = new QWidget(metaHeader_);
+    examLayout_ = new FlowLayout(examRow_, 6, 6);
+    examRow_->hide();
+    metaLayout->addWidget(examRow_);
+
+    metaHeader_->hide();
+    cardLayout->addWidget(metaHeader_);
+
     resultView_ = new QTextBrowser(card_);
     resultView_->setObjectName(QStringLiteral("dictResult"));
+    resultView_->setProperty("hasMetaHeader", false);
+    resultView_->setOpenLinks(false);
     resultView_->setOpenExternalLinks(false);
     resultView_->setFrameShape(QFrame::NoFrame);
     resultView_->document()->setDefaultFont(UiTheme::makeUiFont(11.0));
@@ -200,64 +393,162 @@ void DictPanel::buildUi() {
     outer->addWidget(card_);
 }
 
+void DictPanel::clearLayoutItems(QLayout *layout) {
+    if (!layout)
+        return;
+    while (QLayoutItem *item = layout->takeAt(0)) {
+        if (QWidget *w = item->widget()) {
+            w->hide();
+            w->setParent(nullptr);
+            w->deleteLater();
+        }
+        delete item;
+    }
+}
+
+void DictPanel::updateMetaHeader() {
+    ukVoiceBtn_.clear();
+    usVoiceBtn_.clear();
+    clearLayoutItems(phoneticLayout_);
+    clearLayoutItems(examLayout_);
+
+    const bool showMeta = hasEntry_ && currentEntry_.found;
+    if (!showMeta) {
+        metaHeader_->hide();
+        resultView_->setProperty("hasMetaHeader", false);
+        resultView_->style()->unpolish(resultView_);
+        resultView_->style()->polish(resultView_);
+        return;
+    }
+
+    headwordLabel_->setText(currentEntry_.headword);
+    sourceLabel_->setText(currentEntry_.source);
+    sourceLabel_->setVisible(!currentEntry_.source.trimmed().isEmpty());
+
+    const QString voiceWord = currentEntry_.headword.trimmed().isEmpty()
+        ? currentEntry_.query.trimmed()
+        : currentEntry_.headword.trimmed();
+    const bool englishEntry = hasAsciiLetters(voiceWord);
+    const QIcon speakerIcon(QStringLiteral(":/icon-speaker.svg"));
+
+    auto addVoiceBtn = [&](const QString &label, int voiceType, const QString &tooltip) -> QPushButton * {
+        auto *btn = new QPushButton(speakerIcon, label, phoneticRow_);
+        btn->setObjectName(QStringLiteral("dictPhoneticBtn"));
+        btn->setIconSize(QSize(13, 13));
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setToolTip(tooltip);
+        btn->setProperty("playing", false);
+        connect(btn, &QPushButton::clicked, this, [this, voiceWord, voiceType] {
+            playPronunciation(voiceWord, voiceType);
+        });
+        phoneticLayout_->addWidget(btn);
+        return btn;
+    };
+
+    bool hasPhonetics = false;
+    if (!currentEntry_.ukPhonetic.isEmpty()) {
+        ukVoiceBtn_ = addVoiceBtn(
+            QStringLiteral("英  /%1/").arg(currentEntry_.ukPhonetic),
+            1,
+            tr("点击播放英式发音"));
+        hasPhonetics = true;
+    } else if (englishEntry) {
+        ukVoiceBtn_ = addVoiceBtn(QStringLiteral("英"), 1, tr("点击播放英式发音"));
+        hasPhonetics = true;
+    }
+    if (!currentEntry_.usPhonetic.isEmpty()) {
+        usVoiceBtn_ = addVoiceBtn(
+            QStringLiteral("美  /%1/").arg(currentEntry_.usPhonetic),
+            2,
+            tr("点击播放美式发音"));
+        hasPhonetics = true;
+    } else if (englishEntry) {
+        usVoiceBtn_ = addVoiceBtn(QStringLiteral("美"), 2, tr("点击播放美式发音"));
+        hasPhonetics = true;
+    }
+    phoneticRow_->setVisible(hasPhonetics);
+
+    bool hasExams = false;
+    for (int i = 0; i < currentEntry_.examTypes.size() && i < 8; ++i) {
+        const QString tag = currentEntry_.examTypes.at(i).trimmed();
+        if (tag.isEmpty())
+            continue;
+        auto *pill = new QLabel(tag, examRow_);
+        pill->setObjectName(QStringLiteral("dictExamPill"));
+        examLayout_->addWidget(pill);
+        hasExams = true;
+    }
+    examRow_->setVisible(hasExams);
+
+    metaHeader_->show();
+    metaHeader_->layout()->activate();
+    resultView_->setProperty("hasMetaHeader", true);
+    resultView_->style()->unpolish(resultView_);
+    resultView_->style()->polish(resultView_);
+}
+
 QString DictPanel::renderDictCardHtml(
     const DictEntry *entry,
     const QString &dictStatus,
     const QString &aiText,
     const QString &aiStatus,
-    const QString &fontFamily) {
+    const QString &fontFamily,
+    bool includeMetaHeader) {
     const QString fontStack = UiTheme::buildCssFontStack(fontFamily);
     QStringList blocks;
 
     if (entry && entry->found) {
-        QStringList meta;
-        if (!entry->ukPhonetic.isEmpty()) {
-            meta << QStringLiteral("<span style='background:#f4f4f5;color:#27272a;padding:3px 9px;border-radius:6px;margin-right:8px;font-size:13px;'>英 /%1/</span>")
-                        .arg(entry->ukPhonetic.toHtmlEscaped());
-        }
-        if (!entry->usPhonetic.isEmpty()) {
-            meta << QStringLiteral("<span style='background:#f4f4f5;color:#27272a;padding:3px 9px;border-radius:6px;margin-right:8px;font-size:13px;'>美 /%1/</span>")
-                        .arg(entry->usPhonetic.toHtmlEscaped());
-        }
-        for (int i = 0; i < entry->examTypes.size() && i < 4; ++i) {
-            meta << QStringLiteral("<span style='background:#eff6ff;color:#1d4ed8;padding:3px 8px;border-radius:6px;margin-right:6px;font-size:12px;'>%1</span>")
-                        .arg(entry->examTypes.at(i).toHtmlEscaped());
-        }
+        if (includeMetaHeader) {
+            QStringList meta;
+            if (!entry->ukPhonetic.isEmpty()) {
+                meta << QStringLiteral("<span style='background:#f4f4f5;color:#27272a;font-size:13px;'>&nbsp;英 /%1/&nbsp;</span>")
+                            .arg(entry->ukPhonetic.toHtmlEscaped());
+            }
+            if (!entry->usPhonetic.isEmpty()) {
+                meta << QStringLiteral("<span style='background:#f4f4f5;color:#27272a;font-size:13px;'>&nbsp;美 /%1/&nbsp;</span>")
+                            .arg(entry->usPhonetic.toHtmlEscaped());
+            }
+            for (int i = 0; i < entry->examTypes.size() && i < 8; ++i) {
+                meta << QStringLiteral("<span style='background:#eff6ff;color:#1d4ed8;font-size:12px;'>&nbsp;%1&nbsp;</span>")
+                            .arg(entry->examTypes.at(i).toHtmlEscaped());
+            }
 
-        blocks << QStringLiteral(
-            "<div style='margin-bottom:10px;'>"
-            "<span style='font-size:24px;font-weight:700;color:#18181b;'>%1</span>"
-            "<span style='font-size:12px;color:#71717a;margin-left:10px;'>%2</span>"
-            "</div>").arg(entry->headword.toHtmlEscaped(), entry->source.toHtmlEscaped());
+            blocks << QStringLiteral(
+                "<div style='margin-bottom:10px;'>"
+                "<span style='font-size:24px;font-weight:700;color:#18181b;'>%1</span>"
+                "<span style='font-size:12px;color:#71717a;'>&nbsp;&nbsp;%2</span>"
+                "</div>").arg(entry->headword.toHtmlEscaped(), entry->source.toHtmlEscaped());
 
-        if (!meta.isEmpty())
-            blocks << QStringLiteral("<div style='margin-bottom:14px;line-height:1.9;'>%1</div>").arg(meta.join(QString()));
+            if (!meta.isEmpty())
+                blocks << QStringLiteral("<div style='margin-bottom:14px;line-height:1.9;'>%1</div>").arg(meta.join(QStringLiteral("&nbsp;&nbsp;")));
+        }
 
         if (!entry->senses.isEmpty()) {
             QStringList rows;
             for (const auto &s : entry->senses) {
                 const QString posHtml = s.pos.isEmpty()
                     ? QString()
-                    : QStringLiteral("<span style='display:inline-block;color:#1d4ed8;font-weight:700;min-width:44px;margin-right:8px;font-size:15px;'>%1</span>")
+                    : QStringLiteral("<span style='color:#1d4ed8;font-weight:700;font-size:14px;'>%1</span>&nbsp;&nbsp;")
                           .arg(s.pos.toHtmlEscaped());
-                rows << QStringLiteral("<div style='margin:6px 0;font-size:16px;line-height:1.65;color:#18181b;'>%1%2</div>")
+                rows << QStringLiteral("<div style='margin:6px 0;font-size:15px;line-height:1.7;color:#18181b;'>%1%2</div>")
                             .arg(posHtml, s.meaning.toHtmlEscaped());
             }
-            blocks << QStringLiteral("<div style='margin-bottom:14px;'>%1</div>").arg(rows.join(QString()));
+            blocks << QStringLiteral("<div style='margin-bottom:12px;'>%1</div>").arg(rows.join(QString()));
         }
 
         if (!entry->phrases.isEmpty()) {
             QStringList phraseHtml;
             for (const auto &p : entry->phrases) {
                 phraseHtml << QStringLiteral(
-                    "<div style='margin:4px 0;font-size:15px;line-height:1.6;'>"
+                    "<div style='margin:5px 0;font-size:14px;line-height:1.65;'>"
                     "<span style='color:#1d4ed8;font-weight:700;'>%1</span>"
-                    "<span style='color:#3f3f46;'> — %2</span></div>")
+                    "<span style='color:#3f3f46;'>&nbsp;—&nbsp;%2</span></div>")
                     .arg(p.text.toHtmlEscaped(), p.translation.toHtmlEscaped());
             }
             blocks << QStringLiteral(
                 "<div style='margin-top:12px;padding-top:10px;border-top:1px solid #eceef2;'>"
-                "<div style='font-size:13px;font-weight:700;color:#71717a;margin-bottom:6px;'>常用短语</div>%1</div>")
+                "<div style='font-size:12px;font-weight:700;color:#71717a;margin-bottom:6px;'>常用短语</div>%1</div>")
                 .arg(phraseHtml.join(QString()));
         }
 
@@ -265,18 +556,18 @@ QString DictPanel::renderDictCardHtml(
             QStringList exHtml;
             for (const auto &ex : entry->examples) {
                 exHtml << QStringLiteral(
-                    "<div style='margin:6px 0 8px 0;line-height:1.6;'>"
-                    "<div style='font-size:15px;color:#18181b;'>%1</div>"
-                    "<div style='font-size:14px;color:#52525b;margin-top:2px;'>%2</div></div>")
+                    "<div style='margin:7px 0 9px 0;line-height:1.65;'>"
+                    "<div style='font-size:14px;color:#18181b;'>%1</div>"
+                    "<div style='font-size:13px;color:#52525b;margin-top:2px;'>%2</div></div>")
                     .arg(ex.src.toHtmlEscaped(), ex.dst.toHtmlEscaped());
             }
             blocks << QStringLiteral(
                 "<div style='margin-top:12px;padding-top:10px;border-top:1px solid #eceef2;'>"
-                "<div style='font-size:13px;font-weight:700;color:#71717a;margin-bottom:6px;'>双语例句</div>%1</div>")
+                "<div style='font-size:12px;font-weight:700;color:#71717a;margin-bottom:6px;'>双语例句</div>%1</div>")
                 .arg(exHtml.join(QString()));
         }
     } else if (!dictStatus.isEmpty()) {
-        blocks << QStringLiteral("<div style='font-size:15px;color:#52525b;padding:4px 0;'>%1</div>")
+        blocks << QStringLiteral("<div style='font-size:14px;color:#52525b;padding:4px 0;'>%1</div>")
                       .arg(dictStatus.toHtmlEscaped());
     }
 
@@ -284,14 +575,14 @@ QString DictPanel::renderDictCardHtml(
         const QString heading = aiStatus.isEmpty() ? QStringLiteral("AI 深化解释") : aiStatus;
         QString bodyHtml;
         if (!aiText.isEmpty()) {
-            bodyHtml = QStringLiteral("<div style='font-size:15px;color:#18181b;line-height:1.7;white-space:pre-wrap;'>%1</div>")
-                           .arg(aiText.toHtmlEscaped().replace(QStringLiteral("\n"), QStringLiteral("<br>")));
+            bodyHtml = QStringLiteral("<div style='font-size:14px;color:#18181b;line-height:1.7;'>%1</div>")
+                           .arg(MarkdownRenderer::renderMarkdownFragment(aiText));
         } else {
-            bodyHtml = QStringLiteral("<div style='font-size:14px;color:#71717a;'>正在生成…</div>");
+            bodyHtml = QStringLiteral("<div style='font-size:13px;color:#71717a;'>正在生成…</div>");
         }
         blocks << QStringLiteral(
-            "<div style='margin-top:14px;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;'>"
-            "<div style='font-size:13px;font-weight:700;color:#1d4ed8;margin-bottom:8px;'>%1</div>%2</div>")
+            "<div style='margin-top:14px;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;'>"
+            "<div style='font-size:12px;font-weight:700;color:#1d4ed8;margin-bottom:8px;'>%1</div>%2</div>")
             .arg(heading.toHtmlEscaped(), bodyHtml);
     }
 
@@ -327,12 +618,12 @@ void DictPanel::syncBoundsState(bool visibleOverride, bool activeOverride) {
     right = rect.right();
     bottom = rect.bottom();
 #endif
-    visibleAtomic_.store(visibleOverride, std::memory_order_relaxed);
-    activeAtomic_.store(activeOverride, std::memory_order_relaxed);
     leftAtomic_.store(left, std::memory_order_relaxed);
     topAtomic_.store(top, std::memory_order_relaxed);
     rightAtomic_.store(right, std::memory_order_relaxed);
     bottomAtomic_.store(bottom, std::memory_order_relaxed);
+    activeAtomic_.store(activeOverride, std::memory_order_relaxed);
+    visibleAtomic_.store(visibleOverride, std::memory_order_release);
 }
 
 void DictPanel::syncBoundsState() {
@@ -340,7 +631,7 @@ void DictPanel::syncBoundsState() {
 }
 
 bool DictPanel::shouldSuppressMouse(int x, int y) const {
-    if (!visibleAtomic_.load(std::memory_order_relaxed))
+    if (!visibleAtomic_.load(std::memory_order_acquire))
         return false;
     if (activeAtomic_.load(std::memory_order_relaxed))
         return true;
@@ -381,7 +672,9 @@ void DictPanel::summon(const QString &initialQuery) {
 }
 
 void DictPanel::dismiss() {
+    dragging_ = false;
     suggestTimer_.stop();
+    stopVoicePlayback();
     dictEngine_->cancelAll();
     cancelAi();
     suggestList_->hide();
@@ -393,14 +686,177 @@ void DictPanel::shutdown() {
     dismiss();
 }
 
+void DictPanel::setVoiceButtonPlaying(int type) {
+    auto updateBtn = [](QPushButton *btn, bool playing) {
+        if (!btn)
+            return;
+        if (btn->property("playing").toBool() != playing) {
+            btn->setProperty("playing", playing);
+            btn->style()->unpolish(btn);
+            btn->style()->polish(btn);
+        }
+    };
+    updateBtn(ukVoiceBtn_.data(), type == 1);
+    updateBtn(usVoiceBtn_.data(), type == 2);
+}
+
+void DictPanel::stopVoicePlayback() {
+    voiceUiResetTimer_.stop();
+    setVoiceButtonPlaying(0);
+#ifdef Q_OS_WIN
+    mciSendStringW(L"close npt_dict_voice", nullptr, 0, nullptr);
+#else
+    if (voiceProcess_) {
+        auto *proc = voiceProcess_.data();
+        voiceProcess_.clear();
+        disconnect(proc, nullptr, this, nullptr);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->terminate();
+            if (!proc->waitForFinished(150)) {
+                proc->kill();
+                proc->waitForFinished(150);
+            }
+        }
+        proc->deleteLater();
+    }
+#endif
+}
+
+void DictPanel::playPronunciation(const QString &word, int type) {
+    const QString cleaned = word.trimmed();
+    if (cleaned.isEmpty())
+        return;
+    const int voiceType = (type == 1) ? 1 : 2;
+    stopVoicePlayback();
+    dictEngine_->cancelPronunciation();
+
+    const QString cacheKey = QStringLiteral("%1:%2").arg(voiceType).arg(cleaned.toLower());
+    const auto it = voiceCache_.constFind(cacheKey);
+    if (it != voiceCache_.constEnd() && QFile::exists(it.value())) {
+        playVoiceFile(it.value(), voiceType);
+        return;
+    }
+
+    setVoiceButtonPlaying(voiceType);
+    dictEngine_->fetchPronunciation(cleaned, voiceType);
+}
+
+void DictPanel::onPronunciationReady(const QString &word, int type, const QByteArray &audioBytes) {
+    if (!isVisible() || audioBytes.isEmpty()) {
+        setVoiceButtonPlaying(0);
+        return;
+    }
+    if (!voiceCacheDir_.isValid()) {
+        setVoiceButtonPlaying(0);
+        return;
+    }
+    if (voiceCache_.size() >= kMaxVoiceCacheEntries) {
+        for (const QString &oldPath : std::as_const(voiceCache_))
+            QFile::remove(oldPath);
+        voiceCache_.clear();
+    }
+    const QString filePath = voiceCacheDir_.filePath(QStringLiteral("v%1.mp3").arg(++voiceFileSeq_));
+    QFile out(filePath);
+    if (!out.open(QIODevice::WriteOnly) || out.write(audioBytes) != audioBytes.size()) {
+        out.close();
+        QFile::remove(filePath);
+        setVoiceButtonPlaying(0);
+        return;
+    }
+    out.close();
+
+    const QString cacheKey = QStringLiteral("%1:%2").arg(type).arg(word.trimmed().toLower());
+    voiceCache_.insert(cacheKey, filePath);
+    playVoiceFile(filePath, type);
+}
+
+void DictPanel::onPronunciationFailed(const QString &, int type, const QString &error) {
+    setVoiceButtonPlaying(0);
+    if (auto *btn = (type == 1) ? ukVoiceBtn_.data() : usVoiceBtn_.data())
+        btn->setToolTip(error);
+}
+
+void DictPanel::playVoiceFile(const QString &filePath, int type) {
+    stopVoicePlayback();
+    setVoiceButtonPlaying(type);
+#ifdef Q_OS_WIN
+    const QString nativePath = QDir::toNativeSeparators(filePath);
+    const QString openCmd = QStringLiteral("open \"%1\" type mpegvideo alias npt_dict_voice").arg(nativePath);
+    if (mciSendStringW(reinterpret_cast<const wchar_t *>(openCmd.utf16()), nullptr, 0, nullptr) != 0
+        || mciSendStringW(L"play npt_dict_voice", nullptr, 0, nullptr) != 0) {
+        mciSendStringW(L"close npt_dict_voice", nullptr, 0, nullptr);
+        setVoiceButtonPlaying(0);
+        return;
+    }
+    voiceUiResetTimer_.start(1800);
+#else
+    struct PlayerSpec {
+        const char *bin;
+        QStringList args;
+    };
+    const QList<PlayerSpec> candidates = {
+        {"pw-play", {filePath}},
+        {"paplay", {filePath}},
+        {"ffplay", {QStringLiteral("-nodisp"), QStringLiteral("-autoexit"), QStringLiteral("-loglevel"), QStringLiteral("quiet"), filePath}},
+        {"mpg123", {QStringLiteral("-q"), filePath}},
+        {"mpv", {QStringLiteral("--no-video"), QStringLiteral("--really-quiet"), filePath}},
+        {"gst-play-1.0", {QStringLiteral("--quiet"), filePath}},
+    };
+
+    QString exe;
+    QStringList args;
+    for (const auto &spec : candidates) {
+        const QString found = QStandardPaths::findExecutable(QString::fromLatin1(spec.bin));
+        if (!found.isEmpty()) {
+            exe = found;
+            args = spec.args;
+            break;
+        }
+    }
+    if (exe.isEmpty()) {
+        setVoiceButtonPlaying(0);
+        if (auto *btn = (type == 1) ? ukVoiceBtn_.data() : usVoiceBtn_.data())
+            btn->setToolTip(tr("未找到系统音频播放器（需 pw-play / paplay / ffplay / mpg123 之一）"));
+        return;
+    }
+
+    auto *proc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // 清理打包运行时的 Qt 库路径，避免干扰系统播放器加载系统动态库
+    env.remove(QStringLiteral("LD_LIBRARY_PATH"));
+    env.remove(QStringLiteral("QT_PLUGIN_PATH"));
+    proc->setProcessEnvironment(env);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    voiceProcess_ = proc;
+
+    auto cleanup = [this, proc]() {
+        disconnect(proc, nullptr, this, nullptr);
+        if (voiceProcess_ == proc) {
+            voiceProcess_.clear();
+            setVoiceButtonPlaying(0);
+        }
+        proc->deleteLater();
+    };
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [cleanup](int, QProcess::ExitStatus) {
+        cleanup();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [cleanup](QProcess::ProcessError) {
+        cleanup();
+    });
+    proc->start(exe, args);
+#endif
+}
+
 void DictPanel::onTextChanged(const QString &text) {
     const QString cleaned = text.trimmed();
     if (cleaned.isEmpty()) {
         suggestTimer_.stop();
+        stopVoicePlayback();
         dictEngine_->cancelAll();
         cancelAi();
         suggestList_->clear();
         suggestList_->hide();
+        metaHeader_->hide();
         resultView_->hide();
         hasEntry_ = false;
         currentQuery_.clear();
@@ -458,6 +914,8 @@ void DictPanel::triggerLookup() {
         return;
     suggestTimer_.stop();
     suggestList_->hide();
+    stopVoicePlayback();
+    dictEngine_->cancelPronunciation();
     cancelAi();
     currentQuery_ = query;
     hasEntry_ = false;
@@ -580,12 +1038,15 @@ void DictPanel::copyResult() {
 }
 
 void DictPanel::renderCard() {
+    updateMetaHeader();
+    const bool usingNativeMeta = metaHeader_->isVisible();
     const QString html = renderDictCardHtml(
         hasEntry_ ? &currentEntry_ : nullptr,
         dictStatus_,
         aiText_,
         aiStatus_,
-        fontFamily_);
+        fontFamily_,
+        !usingNativeMeta);
     resultView_->setHtml(html);
     resultView_->show();
     updatePanelHeight();
@@ -594,21 +1055,68 @@ void DictPanel::renderCard() {
 }
 
 void DictPanel::updatePanelHeight() {
-    int height = std::max(58, card_->layout()->itemAt(0)->sizeHint().height() + 4);
+    constexpr int kMaxPanelHeight = 680;
+    int height = std::max(58, topBarWidget_->sizeHint().height() + 4);
     if (suggestList_->isVisible())
         height += suggestList_->height();
+    if (metaHeader_->isVisible()) {
+        const int innerW = kPanelWidth - 2;
+        int metaH = metaHeader_->hasHeightForWidth()
+            ? metaHeader_->heightForWidth(innerW)
+            : metaHeader_->sizeHint().height();
+        if (metaH <= 0)
+            metaH = metaHeader_->sizeHint().height();
+        metaHeader_->setFixedHeight(metaH);
+        height += metaH;
+    }
     if (resultView_->isVisible()) {
         auto *doc = resultView_->document();
-        doc->setTextWidth(kPanelWidth - 48);
-        const int docHeight = static_cast<int>(doc->size().height()) + 44;
-        const int viewHeight = std::clamp(docHeight, 130, 480);
+        doc->setTextWidth(kPanelWidth - 44);
+        const int docHeight = static_cast<int>(doc->size().height()) + 38;
+        const int maxBody = metaHeader_->isVisible() ? 420 : 480;
+        const int remaining = std::max(100, kMaxPanelHeight - height);
+        const int cap = std::min(maxBody, remaining);
+        const int viewHeight = std::clamp(docHeight, std::min(100, cap), cap);
         resultView_->setFixedHeight(viewHeight);
         height += viewHeight;
     }
-    setFixedHeight(std::min(660, height));
+    setFixedHeight(std::min(kMaxPanelHeight, height));
+}
+
+void DictPanel::beginDrag(const QPoint &globalPos) {
+    dragTimer_.restart();
+    hasDragged_ = true;
+    // Wayland 禁止客户端调用 move()，优先交给合成器原生 startSystemMove()（同时兼容 X11 与 Windows）
+    if (QWindow *wh = windowHandle(); wh && wh->startSystemMove()) {
+        dragging_ = false;
+        return;
+    }
+    dragging_ = true;
+    dragOffset_ = globalPos - frameGeometry().topLeft();
 }
 
 bool DictPanel::eventFilter(QObject *obj, QEvent *event) {
+    if (obj == topBarWidget_ || obj == badgeLabel_ || obj == metaHeader_) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton) {
+                beginDrag(me->globalPosition().toPoint());
+                return true;
+            }
+        }
+        if (event->type() == QEvent::MouseMove && dragging_) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->buttons() & Qt::LeftButton) {
+                move(me->globalPosition().toPoint() - dragOffset_);
+                return true;
+            }
+        }
+        if (event->type() == QEvent::MouseButtonRelease && dragging_) {
+            dragging_ = false;
+            return true;
+        }
+    }
+
     if (obj == searchInput_ && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
         const int key = ke->key();
@@ -654,7 +1162,10 @@ void DictPanel::changeEvent(QEvent *event) {
     if (event->type() == QEvent::ActivationChange) {
         const bool active = isActiveWindow();
         syncBoundsState(isVisible(), active);
-        if (!active && !pinBtn_->isChecked() && (!hasSummoned_ || summonTimer_.elapsed() > 200))
+        const bool inGracePeriod = dragging_
+            || (hasSummoned_ && summonTimer_.elapsed() <= 220)
+            || (hasDragged_ && dragTimer_.elapsed() <= 350);
+        if (!active && !pinBtn_->isChecked() && !inGracePeriod)
             dismiss();
     }
     QWidget::changeEvent(event);
@@ -671,9 +1182,13 @@ void DictPanel::resizeEvent(QResizeEvent *event) {
 }
 
 void DictPanel::mousePressEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton && event->position().y() <= 58) {
-        dragging_ = true;
-        dragOffset_ = event->globalPosition().toPoint() - frameGeometry().topLeft();
+    const QPoint pt = event->position().toPoint();
+    const bool inTopBar = topBarWidget_ && topBarWidget_->geometry().contains(pt);
+    const bool inMetaHeader = metaHeader_ && metaHeader_->isVisible() && metaHeader_->geometry().contains(pt);
+    if (event->button() == Qt::LeftButton && (inTopBar || inMetaHeader)) {
+        beginDrag(event->globalPosition().toPoint());
+        event->accept();
+        return;
     }
     QWidget::mousePressEvent(event);
 }

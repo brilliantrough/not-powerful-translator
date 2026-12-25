@@ -245,7 +245,6 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
         orig_select = RuntimeSettings.USE_SELECT_TEXT
         RuntimeSettings.USE_MOUSE_LISTEN = True
         RuntimeSettings.USE_SELECT_TEXT = True
-        mouse_listen.t = 0.0  # 故意设置陈旧时间戳
         try:
             with mock.patch.object(GlobalConditionVariables.CV_MOUSE_LISTEN, "notify_all") as notify:
                 # 按下时浮窗仍处于激活态 -> 抑制；随后浮窗隐藏，抬起不应误判为长按拖拽
@@ -253,6 +252,22 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
                 panel_open = False
                 listener.on_click(10, 10, mouse.Button.left, False)
                 notify.assert_not_called()
+
+                # 普通单击（无拖拽位移、非双击）绝不触发划词取词
+                listener.on_click(100, 100, mouse.Button.left, True)
+                listener.on_click(102, 101, mouse.Button.left, False)
+                notify.assert_not_called()
+
+                # 真实拖拽（>=8px）触发取词
+                listener.on_click(100, 100, mouse.Button.left, True)
+                listener.on_click(130, 100, mouse.Button.left, False)
+                self.assertEqual(notify.call_count, 1)
+
+                # 按住物理修饰键（如 Ctrl）期间拖拽必须跳过，防止宿主快捷键冲突
+                with mock.patch.object(mouse_listen, "has_blocking_modifier_held", return_value=True):
+                    listener.on_click(200, 200, mouse.Button.left, True)
+                    listener.on_click(260, 200, mouse.Button.left, False)
+                self.assertEqual(notify.call_count, 1)
         finally:
             RuntimeSettings.USE_MOUSE_LISTEN = orig_listen
             RuntimeSettings.USE_SELECT_TEXT = orig_select
@@ -364,8 +379,60 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
             card.copy_btn.click()
             self.assertEqual(copied, [True])
             self.assertEqual(card.copy_btn.text(), "已复制")
+
+            # Markdown 渲染模式下，raw_output_text 始终保留原始 Markdown 源码
+            card.clear_output()
+            card.append_output_chunk("**公式**：$x^2 + y^2$", flush_immediately=True)
+            self.assertEqual(card.raw_output_text(), "**公式**：$x^2 + y^2$")
+            self.assertIn("Cambria Math", card.output_view.toHtml())
+            card.set_markdown_enabled(False)
+            self.assertEqual(card.output_view.toPlainText(), "**公式**：$x^2 + y^2$")
         finally:
             card.close()
+
+    def test_markdown_math_and_prompt_and_voice_contracts(self) -> None:
+        from utils.dict_engine import build_youdao_voice_url
+        from utils.markdown_renderer import render_markdown_document
+        from utils.trans_engine.chatgpt_trans import build_system_prompt
+
+        html = render_markdown_document(
+            r"当 $x > 0$ 时，$$S = \sum_{i=1}^{n} \frac{x_i}{2}$$ 且价格 $5 到 $10 不变。"
+        )
+        self.assertIn('style="font-family:\'Cambria Math\'', html)
+        self.assertIn("<i>x</i> &gt; 0", html)
+        self.assertIn("∑", html)
+        self.assertIn("<i>i</i>=1", html)
+        self.assertIn("$5 到 $10", html)
+
+        # 嵌套不同环境与代码围栏保护
+        nested = render_markdown_document(
+            r"```python" + "\n" + r"x = '$a^2$'" + "\n```\n"
+            + r"\[\begin{aligned} A &= \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix} \end{aligned}\]"
+        )
+        self.assertIn("$a^2$", nested)
+        self.assertIn('class="math-tbl"', nested)
+
+        # 流式未闭合公式不应崩溃
+        partial = render_markdown_document("正在输出 $$\\alpha + ")
+        self.assertIn("正在输出", partial)
+
+        # OpenAI 预设提示词与有道发音 URL
+        web_prompt = build_system_prompt("en", "web_academic")
+        self.assertIn("Markdown", web_prompt)
+        self.assertIn("公式", web_prompt)
+        gen_prompt = build_system_prompt("zh", "general")
+        self.assertIn("English", gen_prompt)
+        custom_prompt = build_system_prompt("en", "custom", "只输出 JSON")
+        self.assertEqual(custom_prompt, "只输出 JSON")
+
+        self.assertEqual(
+            build_youdao_voice_url("hello world", 1),
+            "https://dict.youdao.com/dictvoice?audio=hello%20world&type=1",
+        )
+        self.assertEqual(
+            build_youdao_voice_url("apple", 2),
+            "https://dict.youdao.com/dictvoice?audio=apple&type=2",
+        )
 
 
 if __name__ == "__main__":

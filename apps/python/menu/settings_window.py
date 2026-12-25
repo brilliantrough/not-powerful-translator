@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -244,6 +245,38 @@ class SettingsPanel(QWidget):
         )
         form.addRow(_form_label("OpenAI Model"), self.openai_model_edit)
 
+        self.openai_preset_combo = QComboBox()
+        self.openai_preset_combo.addItem("网页学术 / 公式还原 + Markdown（推荐）", "web_academic")
+        self.openai_preset_combo.addItem("通用简洁翻译", "general")
+        self.openai_preset_combo.addItem("自定义系统提示词", "custom")
+        preset_val = self.settings_manager.get_setting("service_settings", "OPENAI_PROMPT_PRESET", "web_academic") or "web_academic"
+        preset_idx = self.openai_preset_combo.findData(preset_val)
+        self.openai_preset_combo.setCurrentIndex(preset_idx if preset_idx >= 0 else 0)
+        form.addRow(_form_label("OpenAI 提示词预设"), self.openai_preset_combo)
+
+        self.openai_custom_prompt_edit = QPlainTextEdit()
+        self.openai_custom_prompt_edit.setFixedHeight(78)
+        self.openai_custom_prompt_edit.setPlaceholderText("仅在“自定义系统提示词”模式生效；留空则回退到网页学术 / 公式还原预设。")
+        self.openai_custom_prompt_edit.setPlainText(
+            self.settings_manager.get_setting("service_settings", "OPENAI_CUSTOM_PROMPT", "") or ""
+        )
+        self.openai_custom_prompt_edit.setEnabled(self.openai_preset_combo.currentData() == "custom")
+        self.openai_custom_prompt_edit.textChanged.connect(
+            lambda: self.update_setting(
+                "service_settings",
+                "OPENAI_CUSTOM_PROMPT",
+                self.openai_custom_prompt_edit.toPlainText().strip(),
+            )
+        )
+
+        def _on_preset_changed(_idx: int) -> None:
+            preset_id = self.openai_preset_combo.currentData() or "web_academic"
+            self.update_setting("service_settings", "OPENAI_PROMPT_PRESET", preset_id)
+            self.openai_custom_prompt_edit.setEnabled(preset_id == "custom")
+
+        self.openai_preset_combo.currentIndexChanged.connect(_on_preset_changed)
+        form.addRow(_form_label("自定义系统提示词"), self.openai_custom_prompt_edit)
+
         self.baidu_app_id_edit = QLineEdit()
         self.baidu_app_id_edit.setText(self.settings_manager.get_setting("service_settings", "BAIDU_APP_ID", "") or "")
         self.baidu_app_id_edit.editingFinished.connect(
@@ -322,6 +355,7 @@ class SettingsPanel(QWidget):
         self.use_hotkey_check = _make_check("use_hotkey", "支持全局热键触发划词翻译", True)
         self.auto_hide_check = _make_check("auto_hide", "点击主窗口外自动最小化", False)
         self.cancel_mouse_backstage_check = _make_check("cancel_mouse_backstage", "主窗口隐藏时暂停划词监听", False)
+        self.markdown_render_check = _make_check("markdown_render", "启用译文 Markdown 与公式排版渲染（复制仍保留原文）", True)
 
         form.addRow(_form_label("划词捕获"), self.use_select_text_check)
         form.addRow(_form_label("鼠标监听"), self.use_mouse_listen_check)
@@ -329,6 +363,7 @@ class SettingsPanel(QWidget):
         form.addRow(_form_label("热键触发"), self.use_hotkey_check)
         form.addRow(_form_label("自动最小化"), self.auto_hide_check)
         form.addRow(_form_label("后台禁用划词"), self.cancel_mouse_backstage_check)
+        form.addRow(_form_label("Markdown 渲染"), self.markdown_render_check)
 
         self.stacked_widget.addWidget(
             _wrap_scroll_page("运行与划词", "控制鼠标选区、悬浮按钮与主窗口后台行为。", form)

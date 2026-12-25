@@ -4,6 +4,7 @@
 
 #include "mainwindow.h"
 
+#include "MarkdownRenderer.h"
 #include "Ocr/OcrBackend.h"
 #include "UiTheme.h"
 #include "Version.h"
@@ -32,7 +33,9 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QTextBlockFormat>
 #include <QUrl>
@@ -75,6 +78,7 @@ TranslatePairCard::TranslatePairCard(
     std::function<void()> onTranslate,
     std::function<void()> onCopy,
     std::function<void()> onExitMinimal,
+    std::function<void(bool)> onMarkdownToggle,
     QWidget *parent)
     : QFrame(parent) {
     setObjectName(QStringLiteral("translateCard"));
@@ -85,6 +89,9 @@ TranslatePairCard::TranslatePairCard(
         copyBtn->style()->unpolish(copyBtn);
         copyBtn->style()->polish(copyBtn);
     });
+    renderThrottleTimer_.setSingleShot(true);
+    renderThrottleTimer_.setInterval(55);
+    connect(&renderThrottleTimer_, &QTimer::timeout, this, &TranslatePairCard::renderOutputNow);
 
     auto *root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -193,14 +200,26 @@ TranslatePairCard::TranslatePairCard(
     exitMinimalBtn->hide();
     tgtHl->addWidget(exitMinimalBtn);
 
+    markdownBtn = new QPushButton(QStringLiteral("MD"), tgtHeader);
+    markdownBtn->setObjectName(QStringLiteral("ghostMiniBtn"));
+    markdownBtn->setCheckable(true);
+    markdownBtn->setChecked(true);
+    markdownBtn->setCursor(Qt::PointingHandCursor);
+    markdownBtn->setToolTip(tr("切换 Markdown 与数学公式渲染 / 纯文本原文"));
+    connect(markdownBtn, &QPushButton::toggled, this, [cb = std::move(onMarkdownToggle)](bool checked) {
+        if (cb)
+            cb(checked);
+    });
+    tgtHl->addWidget(markdownBtn);
+
     copyBtn = new QPushButton(tr("复制"), tgtHeader);
     copyBtn->setObjectName(QStringLiteral("ghostMiniBtn"));
     copyBtn->setIcon(QIcon(QStringLiteral(":/icon-copy.svg")));
     copyBtn->setIconSize(QSize(14, 14));
     copyBtn->setCursor(Qt::PointingHandCursor);
-    copyBtn->setToolTip(tr("复制译文"));
+    copyBtn->setToolTip(tr("复制译文（保留原始 Markdown / LaTeX）"));
     connect(copyBtn, &QPushButton::clicked, this, [this, cb = std::move(onCopy)] {
-        if (outputView->toPlainText().isEmpty())
+        if (rawOutputText_.isEmpty() && outputView->toPlainText().isEmpty())
             return;
         if (cb)
             cb();
@@ -218,6 +237,8 @@ TranslatePairCard::TranslatePairCard(
 
     outputView = new CustomTextBrowser(targetPane, false);
     outputView->setObjectName(QStringLiteral("cardOutput"));
+    outputView->setOpenLinks(false);
+    outputView->setOpenExternalLinks(false);
     outputView->setPlaceholderText(outputPlaceholder);
 
     targetFooter = new QWidget(targetPane);
@@ -271,6 +292,80 @@ void TranslatePairCard::setMinimalist(bool enabled) {
     exitMinimalBtn->setVisible(enabled);
 }
 
+void TranslatePairCard::setMarkdownEnabled(bool enabled) {
+    markdownEnabled_ = enabled;
+    if (markdownBtn) {
+        const QSignalBlocker blocker(markdownBtn);
+        markdownBtn->setChecked(enabled);
+    }
+    renderOutputNow();
+}
+
+void TranslatePairCard::setFontSizePt(double pt) {
+    fontSizePt_ = std::clamp(pt, 10.0, 28.0);
+    if (markdownEnabled_ && !rawOutputText_.isEmpty())
+        renderOutputNow();
+}
+
+void TranslatePairCard::clearOutput() {
+    renderThrottleTimer_.stop();
+    rawOutputText_.clear();
+    outputView->clear();
+}
+
+QString TranslatePairCard::rawOutputText() const {
+    return rawOutputText_.isEmpty() ? outputView->toPlainText() : rawOutputText_;
+}
+
+void TranslatePairCard::appendOutputChunk(const QString &chunk, bool flushImmediately) {
+    if (!chunk.isEmpty())
+        rawOutputText_ += chunk;
+    if (!markdownEnabled_) {
+        if (!chunk.isEmpty()) {
+            QTextCursor cursor(outputView->document());
+            cursor.movePosition(QTextCursor::End);
+            QTextBlockFormat fmt;
+            fmt.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
+            cursor.mergeBlockFormat(fmt);
+            cursor.insertText(chunk);
+        }
+        return;
+    }
+    if (flushImmediately) {
+        renderThrottleTimer_.stop();
+        renderOutputNow();
+    } else if (!renderThrottleTimer_.isActive()) {
+        renderThrottleTimer_.start();
+    }
+}
+
+void TranslatePairCard::renderOutputNow() {
+    auto *vbar = outputView->verticalScrollBar();
+    const int prevVal = vbar ? vbar->value() : 0;
+    const bool atBottom = vbar ? (prevVal >= vbar->maximum() - 12) : true;
+
+    if (rawOutputText_.isEmpty()) {
+        outputView->clear();
+        return;
+    }
+
+    if (markdownEnabled_) {
+        outputView->setHtml(MarkdownRenderer::renderMarkdownDocument(
+            rawOutputText_, UiTheme::resolveUiFontFamily(), fontSizePt_));
+    } else {
+        outputView->clear();
+        QTextCursor cursor(outputView->document());
+        cursor.movePosition(QTextCursor::Start);
+        QTextBlockFormat fmt;
+        fmt.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
+        cursor.setBlockFormat(fmt);
+        cursor.insertText(rawOutputText_);
+    }
+
+    if (vbar)
+        vbar->setValue(atBottom ? vbar->maximum() : std::min(prevVal, vbar->maximum()));
+}
+
 // ============================================================================
 // MainWindow
 // ============================================================================
@@ -294,13 +389,22 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
 MainWindow::~MainWindow() {
     closing_ = true;
+    if (mouseListener_)
+        mouseListener_->setIfMouseSelect(false);
     if (dictHotkey_)
         dictHotkey_->unregister();
-    // 必须先停止并回收后台划词线程，再销毁 dictPanel_，防止后台线程回调悬空指针
+    if (translateHotkey_)
+        translateHotkey_->unregister();
+    // 必须先停止并回收后台划词线程，再销毁 dictPanel_ / selectionBubble_，防止后台线程回调悬空指针
     if (mouseListener_) {
         mouseListener_->setSuppressCheck({});
         delete mouseListener_;
         mouseListener_ = nullptr;
+    }
+    if (selectionBubble_) {
+        selectionBubble_->dismiss();
+        delete selectionBubble_;
+        selectionBubble_ = nullptr;
     }
     if (dictPanel_) {
         dictPanel_->shutdown();
@@ -312,8 +416,6 @@ MainWindow::~MainWindow() {
     if (updateManager_)
         updateManager_->cancelAll();
     cancelTranslations();
-    delete cursorEN_;
-    delete cursorZH_;
 }
 
 void MainWindow::buildModernUi() {
@@ -412,8 +514,12 @@ void MainWindow::buildModernUi() {
         tr("输入英文，Enter 翻译，Shift+Enter 换行"),
         tr("译文将显示在这里"),
         [this] { en2zhTranslate(); },
-        [this] { clipboard_->setText(cardEn2Zh_->outputView->toPlainText()); },
+        [this] { clipboard_->setText(cardEn2Zh_->rawOutputText()); },
         [this] { actionMinimalist_->setChecked(false); },
+        [this](bool checked) {
+            if (actionMarkdownRender_)
+                actionMarkdownRender_->setChecked(checked);
+        },
         canvasBody);
 
     cardZh2En_ = new TranslatePairCard(
@@ -422,8 +528,12 @@ void MainWindow::buildModernUi() {
         tr("输入中文，Enter 翻译，Shift+Enter 换行"),
         tr("Translation will appear here"),
         [this] { zh2enTranslate(); },
-        [this] { clipboard_->setText(cardZh2En_->outputView->toPlainText()); },
+        [this] { clipboard_->setText(cardZh2En_->rawOutputText()); },
         [this] { actionMinimalist_->setChecked(false); },
+        [this](bool checked) {
+            if (actionMarkdownRender_)
+                actionMarkdownRender_->setChecked(checked);
+        },
         canvasBody);
 
     bodyLayout->addWidget(cardEn2Zh_, 1);
@@ -452,17 +562,18 @@ void MainWindow::initVariables() {
     openaiEngine_ = std::make_shared<OpenAIEngine>();
     baiduEngine_ = std::make_shared<BaiduEngine>();
     engine_ = std::static_pointer_cast<BasicEngine>(googleEngine_);
-    cursorEN_ = new QTextCursor(cardZh2En_->outputView->textCursor());
-    cursorZH_ = new QTextCursor(cardEn2Zh_->outputView->textCursor());
     clipboard_ = QGuiApplication::clipboard();
     screenshot_ = new ScreenCapture(this);
     dictPanel_ = new DictPanel(openaiEngine_);
+    selectionBubble_ = new SelectionBubble();
     dictHotkey_ = new GlobalHotkey(1, this);
+    translateHotkey_ = new GlobalHotkey(2, this);
     updateManager_ = new UpdateManager(this);
 
     mouseListener_ = new MouseSelection();
     mouseListener_->setSuppressCheck([this](int x, int y) {
-        return dictPanel_ && dictPanel_->shouldSuppressMouse(x, y);
+        return (dictPanel_ && dictPanel_->shouldSuppressMouse(x, y))
+            || (selectionBubble_ && selectionBubble_->shouldSuppressMouse(x, y));
     });
 }
 
@@ -500,6 +611,11 @@ void MainWindow::initMenu() {
     actionStream_->setCheckable(true);
     actionStream_->setChecked(Settings::STREAM_OUTPUT);
     moreMenu_->addAction(actionStream_);
+
+    actionMarkdownRender_ = new QAction(tr("Markdown 与公式渲染"), this);
+    actionMarkdownRender_->setCheckable(true);
+    actionMarkdownRender_->setChecked(Settings::MARKDOWN_RENDER);
+    moreMenu_->addAction(actionMarkdownRender_);
 
     moreMenu_->addSeparator();
 
@@ -542,7 +658,20 @@ void MainWindow::initSignalSlot() {
     connect(moreBtn_, &QPushButton::clicked, this, &MainWindow::showMoreMenu);
 
     connect(mouseListener_, &MouseSelection::passSelectedText, this, &MainWindow::recvFromMouseListener);
+    connect(mouseListener_, &MouseSelection::selectionCleared, this, [this]() {
+        if (selectionBubble_)
+            selectionBubble_->dismiss();
+    });
+    connect(selectionBubble_, &SelectionBubble::translateRequested, this, [this](const QString &text) {
+        handleExternalCommand(QStringLiteral("translate"), text);
+    });
+    connect(selectionBubble_, &SelectionBubble::dictRequested, this, [this](const QString &text) {
+        handleExternalCommand(QStringLiteral("dict"), text);
+    });
     connect(dictHotkey_, &GlobalHotkey::activated, this, &MainWindow::summonDictPanel);
+    connect(translateHotkey_, &GlobalHotkey::activated, this, [this] {
+        handleExternalCommand(QStringLiteral("translate"), AppInstance::readSystemSelection());
+    });
 
     connect(actionOpenDict_, &QAction::triggered, this, &MainWindow::summonDictPanel);
     connect(actionHideInput_, &QAction::toggled, this, &MainWindow::hideInputToggled);
@@ -553,6 +682,7 @@ void MainWindow::initSignalSlot() {
     connect(actionStream_, &QAction::toggled, this, [](bool checked) {
         Settings::STREAM_OUTPUT = checked;
     });
+    connect(actionMarkdownRender_, &QAction::toggled, this, &MainWindow::markdownRenderToggled);
     connect(actionFontZH_, &QAction::triggered, this, &MainWindow::setFontZH);
     connect(actionFontEN_, &QAction::triggered, this, &MainWindow::setFontEN);
     connect(actionSetProxy_, &QAction::triggered, this, &MainWindow::setProxy);
@@ -650,6 +780,7 @@ void MainWindow::initWindows() {
     onTopBtn_->setChecked(_ON_TOP_FLAG);
     actionHideInput_->setChecked(_HIDE_INPUT_FLAG);
     actionMinimalist_->setChecked(_MINIMAL_FLAG);
+    markdownRenderToggled(Settings::MARKDOWN_RENDER);
 
     if (!mouseListener_->isAvailable()) {
         selectionBtn_->setChecked(false);
@@ -666,12 +797,14 @@ void MainWindow::initWindows() {
 }
 
 void MainWindow::applyEditorFont() {
-    const QFont edFont = UiTheme::makeUiFont(std::clamp(Settings::FONT_SIZE, 10, 28));
+    const int sizePt = std::clamp(Settings::FONT_SIZE, 10, 28);
+    const QFont edFont = UiTheme::makeUiFont(sizePt);
     for (auto *card : {cardEn2Zh_, cardZh2En_}) {
         card->inputEdit->setFont(edFont);
         card->inputEdit->document()->setDefaultFont(edFont);
         card->outputView->setFont(edFont);
         card->outputView->document()->setDefaultFont(edFont);
+        card->setFontSizePt(sizePt);
     }
 }
 
@@ -679,13 +812,22 @@ void MainWindow::applyGlobalHotkey() {
     const QString hk = Settings::DICT_HOTKEY.empty()
         ? QStringLiteral("Alt+D")
         : QString::fromStdString(Settings::DICT_HOTKEY);
+    const QString transHk = Settings::TRANSLATE_HOTKEY.empty()
+        ? QStringLiteral("Alt+Q")
+        : QString::fromStdString(Settings::TRANSLATE_HOTKEY);
     const bool ok = dictHotkey_->registerShortcut(hk);
+    const bool transOk = (translateHotkey_ && transHk.compare(hk, Qt::CaseInsensitive) != 0)
+        ? translateHotkey_->registerShortcut(transHk)
+        : false;
+    if (translateHotkey_ && transHk.compare(hk, Qt::CaseInsensitive) == 0)
+        translateHotkey_->unregister();
     actionOpenDict_->setText(tr("查单词面板 (%1)").arg(hk));
 #ifdef Q_OS_WIN
     if (ok) {
         dictBtn_->setToolTip(tr("呼出独立查词面板（全局热键 %1）").arg(hk));
-        cardEn2Zh_->hotkeyHint->setText(tr("%1 查词").arg(hk));
-        cardZh2En_->hotkeyHint->setText(tr("%1 查词").arg(hk));
+        const QString transHint = transOk ? tr("%1 剪贴板翻译").arg(transHk) : tr("翻译热键冲突");
+        cardEn2Zh_->hotkeyHint->setText(tr("%1 查词 · %2").arg(hk, transHint));
+        cardZh2En_->hotkeyHint->setText(tr("%1 查词 · %2").arg(hk, transHint));
     } else {
         dictBtn_->setToolTip(tr("全局热键 %1 注册失败（可能被占用），可点击此按钮或按 Ctrl+Shift+D").arg(hk));
         cardEn2Zh_->hotkeyHint->setText(tr("热键冲突 · 点顶部查词"));
@@ -693,9 +835,10 @@ void MainWindow::applyGlobalHotkey() {
     }
 #else
     Q_UNUSED(ok);
-    dictBtn_->setToolTip(tr("呼出独立查词面板（窗口内快捷键 Ctrl+Shift+D）"));
-    cardEn2Zh_->hotkeyHint->setText(tr("Ctrl+Shift+D 查词"));
-    cardZh2En_->hotkeyHint->setText(tr("Ctrl+Shift+D 查词"));
+    Q_UNUSED(transOk);
+    dictBtn_->setToolTip(tr("呼出独立查词面板（KDE 全局快捷键 %1，窗口内 Ctrl+Shift+D）").arg(hk));
+    cardEn2Zh_->hotkeyHint->setText(tr("%1 查词 · %2 划词翻译").arg(hk, transHk));
+    cardZh2En_->hotkeyHint->setText(tr("%1 查词 · %2 划词翻译").arg(hk, transHk));
 #endif
 }
 
@@ -718,8 +861,14 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     SET_PROXY_PORT(BasicEngine::proxy_port);
     WRITE_SETTINGS();
 
+    if (mouseListener_)
+        mouseListener_->setIfMouseSelect(false);
     if (dictHotkey_)
         dictHotkey_->unregister();
+    if (translateHotkey_)
+        translateHotkey_->unregister();
+    if (selectionBubble_)
+        selectionBubble_->dismiss();
     if (dictPanel_)
         dictPanel_->shutdown();
     if (screenshot_)
@@ -784,6 +933,60 @@ void MainWindow::ensureEn2ZhVisible() {
     }
 }
 
+void MainWindow::ensureZh2EnVisible() {
+    if (currentMode_ == 0) {
+        modeButtons_[1]->setChecked(true);
+        onModeSelected(1);
+    }
+}
+
+void MainWindow::translateTextAutoDirection(const QString &text) {
+    const QString cleaned = text.trimmed();
+    if (cleaned.isEmpty())
+        return;
+    if (AppInstance::shouldTranslateEn2Zh(cleaned)) {
+        ensureEn2ZhVisible();
+        cardEn2Zh_->inputEdit->setPlainText(cleaned);
+        en2zhTranslate();
+    } else {
+        ensureZh2EnVisible();
+        cardZh2En_->inputEdit->setPlainText(cleaned);
+        zh2enTranslate();
+    }
+}
+
+void MainWindow::handleExternalCommand(const QString &cmd, const QString &text) {
+    if (closing_)
+        return;
+    if (selectionBubble_)
+        selectionBubble_->dismiss();
+
+    if (cmd == QStringLiteral("dict")) {
+        if (!screenshot_->isActive())
+            dictPanel_->summon(text.trimmed());
+        return;
+    }
+
+    if (isMinimized())
+        showNormal();
+    else
+        show();
+    raise();
+    activateWindow();
+
+    if (cmd == QStringLiteral("translate")) {
+        const QString cleaned = text.trimmed();
+        if (!cleaned.isEmpty()) {
+            translateTextAutoDirection(cleaned);
+        } else {
+            auto *card = (currentMode_ == 1) ? cardZh2En_ : cardEn2Zh_;
+            card->setStatus(tr("未读取到选中文本，可直接输入或粘贴翻译"));
+            if (!actionHideInput_->isChecked())
+                card->inputEdit->setFocus();
+        }
+    }
+}
+
 void MainWindow::refreshEngineBadges() {
     QString badge = engineBox_->currentText();
     if (engineBox_->currentIndex() == 1) {
@@ -820,8 +1023,7 @@ void MainWindow::startTranslation(const QString &text, bool en2zh) {
         old->cancel();
 
     auto *card = en2zh ? cardEn2Zh_ : cardZh2En_;
-    card->outputView->clear();
-    setCursorFormat(en2zh ? cursorZH_ : cursorEN_);
+    card->clearOutput();
     card->setStatus(tr("正在翻译…"));
 
     const bool stream = actionStream_->isChecked();
@@ -851,36 +1053,37 @@ void MainWindow::cancelTranslations() {
 }
 
 void MainWindow::display_status_result(const QString &output, const QString &status, bool en2zh) {
+    const bool flushNow = (status != tr("正在翻译…"));
     if (en2zh) {
         cardEn2Zh_->setStatus(status);
-        cursorZH_->insertText(output);
+        cardEn2Zh_->appendOutputChunk(output, flushNow);
     } else {
         cardZh2En_->setStatus(status);
-        cursorEN_->insertText(output);
-        if (actionAutoCopyEn_->isChecked() && !cardZh2En_->outputView->toPlainText().isEmpty())
-            clipboard_->setText(cardZh2En_->outputView->toPlainText());
+        cardZh2En_->appendOutputChunk(output, flushNow);
+        if (flushNow && actionAutoCopyEn_->isChecked() && !cardZh2En_->rawOutputText().isEmpty())
+            clipboard_->setText(cardZh2En_->rawOutputText());
     }
-}
-
-void MainWindow::setCursorFormat(QTextCursor *cursor) {
-    cursor->movePosition(QTextCursor::Start);
-    QTextBlockFormat fmt;
-    fmt.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
-    cursor->setBlockFormat(fmt);
 }
 
 void MainWindow::recvFromMouseListener(const QString &text) {
     if (closing_ || screenshot_->isActive() || (dictPanel_ && dictPanel_->isActiveWindow()))
         return;
-    ensureEn2ZhVisible();
-    cardEn2Zh_->inputEdit->setPlainText(text);
-    en2zhTranslate();
+    const QString cleaned = text.trimmed();
+    if (cleaned.isEmpty())
+        return;
+    if (Settings::SHOW_SELECTION_BUBBLE && selectionBubble_) {
+        selectionBubble_->showAt(cleaned, QCursor::pos());
+        return;
+    }
+    translateTextAutoDirection(cleaned);
 }
 
 void MainWindow::selectionToggled(bool checked) {
     Settings::USE_SELECT_TEXT = checked;
     if (mouseListener_)
         mouseListener_->setIfMouseSelect(checked);
+    if (!checked && selectionBubble_)
+        selectionBubble_->dismiss();
 }
 
 void MainWindow::onTopToggled(bool checked) {
@@ -903,6 +1106,18 @@ void MainWindow::minimalistToggled(bool checked) {
     appHeader_->setVisible(!checked);
     cardEn2Zh_->setMinimalist(checked);
     cardZh2En_->setMinimalist(checked);
+}
+
+void MainWindow::markdownRenderToggled(bool checked) {
+    Settings::MARKDOWN_RENDER = checked;
+    if (actionMarkdownRender_) {
+        const QSignalBlocker blocker(actionMarkdownRender_);
+        actionMarkdownRender_->setChecked(checked);
+    }
+    if (cardEn2Zh_)
+        cardEn2Zh_->setMarkdownEnabled(checked);
+    if (cardZh2En_)
+        cardZh2En_->setMarkdownEnabled(checked);
 }
 
 void MainWindow::engineBoxChanged(int index) {
@@ -982,6 +1197,7 @@ void MainWindow::onSettingsApplied() {
         selectionBtn_->setChecked(Settings::USE_SELECT_TEXT);
     actionAutoCopyEn_->setChecked(Settings::AUTO_COPY_EN);
     actionStream_->setChecked(Settings::STREAM_OUTPUT);
+    actionMarkdownRender_->setChecked(Settings::MARKDOWN_RENDER);
     onTopBtn_->setChecked(Settings::ON_TOP_FLAG);
     actionHideInput_->setChecked(Settings::HIDE_INPUT_FLAG);
     actionMinimalist_->setChecked(Settings::MINIMAL_FLAG);

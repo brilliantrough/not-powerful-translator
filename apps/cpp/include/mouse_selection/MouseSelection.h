@@ -8,28 +8,24 @@
 #include <QObject>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
+
+class QTimer;
 
 class MouseSelection : public QObject {
     Q_OBJECT
 public:
     using SuppressCallback = std::function<bool(int, int)>;
 
-    int a = 5;
-    int b = 10;
-    int num_of_selected_text = 0;
     std::atomic<bool> if_mouse_select{true};
-    std::atomic<bool> end_flag{false};
     std::string last_selected_text;
     std::string current_selected_text;
-    std::string first_text_in_clipboard;
-    std::thread *mouse_hook_thread = nullptr;
-    QString text;
 
 signals:
     void passSelectedText(QString text);
+    void selectionCleared();
 
 public:
     explicit MouseSelection(QObject *parent = nullptr);
@@ -39,18 +35,19 @@ public:
     void setSuppressCheck(SuppressCallback callback);
     bool isAvailable() const;
 
-    void test();
-    void CheckMouseClick();
-    void SendCtrlIns();
-    void SendCtrlC();
-    std::string GetClipboardText();
-    void mouseHookThreadFunc();
-    bool checkIfClipboardChanged();
-
 private:
     bool shouldSuppress(int x, int y) const;
     mutable std::mutex suppressMutex_;
     SuppressCallback suppressCheck_;
+#ifdef Q_OS_WIN
+    struct WinBackend;
+    std::unique_ptr<WinBackend> winBackend_;
+#else
+    QTimer *debounceTimer_ = nullptr;
+    QString pendingSelection_;
+    struct LinuxBackend;
+    std::unique_ptr<LinuxBackend> linuxBackend_;
+#endif
 };
 
 #endif // NOT_POWERFUL_TRANSLATOR_MOUSESELECTION_H

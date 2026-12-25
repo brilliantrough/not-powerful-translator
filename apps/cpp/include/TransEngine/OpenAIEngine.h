@@ -15,6 +15,11 @@ public:
     std::string key;
     std::string model;
 
+    static QString buildSystemPrompt(
+        const QString &src,
+        const QString &preset,
+        const QString &customPrompt = {});
+
     TranslationReply *translate(const QString &text, const QString &src, const QString &dst, bool stream = false) override;
     TranslationReply *chatWithPrompt(const QString &systemPrompt, const QString &userText, bool stream = true);
     void setAPI() override;

@@ -356,6 +356,11 @@ QPushButton#ghostMiniBtn:hover {
 QPushButton#ghostMiniBtn:pressed {
     background-color: #e4e4e7;
 }
+QPushButton#ghostMiniBtn:checked {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
 QPushButton#ghostMiniBtn[copied="true"] {
     background-color: #ecfdf5;
     color: #15803d;
