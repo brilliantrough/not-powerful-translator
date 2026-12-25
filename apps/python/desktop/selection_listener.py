@@ -31,7 +31,13 @@ from app.runtime_state import (
     set_MOUSE_LISTEN_KEEP_GOING,
 )
 from core.dict_engine import parse_hotkey_to_pynput
-from desktop.win_selection import capture_windows_selection, has_blocking_modifier_held
+from desktop.win_selection import (
+    capture_windows_selection,
+    has_blocking_modifier_held,
+    has_window_moved,
+    query_cursor_handle,
+    snapshot_window_rect_at,
+)
 
 DRAG_THRESHOLD_PX = 8
 DOUBLE_CLICK_WINDOW_SEC = 0.5
@@ -73,9 +79,12 @@ class MouseListener(QThread):
         self._left_press_active = False
         self._press_pos: tuple[int, int] | None = None
         self._press_mod_held = False
+        self._press_window_snap = None
+        self._press_cursor = 0
         self._last_up_time = 0.0
         self._last_up_pos: tuple[int, int] | None = None
         self._pending_up_pos: tuple[int, int] = (0, 0)
+        self._pending_cursors: tuple[int, int] = (0, 0)
         self._suppress_check = suppress_check
         self._select_hotkey, self._dict_hotkey = self._resolve_hotkeys(select_hotkey, dict_hotkey)
         self.keyboard_listener = self._build_hotkey_listener()
@@ -154,8 +163,9 @@ class MouseListener(QThread):
     def getSelectedTextWin32(self):
         time.sleep(0.025)
         up_x, up_y = getattr(self, "_pending_up_pos", (0, 0))
-        text = capture_windows_selection(up_x, up_y)
-        if text and text != self.last_selected_text:
+        down_cur, up_cur = getattr(self, "_pending_cursors", (0, 0))
+        text = capture_windows_selection(up_x, up_y, down_cur, up_cur)
+        if text:
             self.selected_text = text
             self.last_selected_text = text
             self.triggerTranslate = True
@@ -269,6 +279,8 @@ class MouseListener(QThread):
             self._left_press_active = True
             self._press_pos = (int(x), int(y))
             self._press_mod_held = has_blocking_modifier_held()
+            self._press_window_snap = snapshot_window_rect_at(int(x), int(y))
+            self._press_cursor = query_cursor_handle()
             if MutableSharedSettings.POP_BUTTON:
                 self.clickOutsideButton.emit(QCursor.pos().x(), QCursor.pos().y())
             elif RuntimeSettings.USE_HOTKEY:
@@ -282,8 +294,17 @@ class MouseListener(QThread):
                 return
             self._left_press_active = False
             press_pos = getattr(self, "_press_pos", None)
+            press_win_snap = getattr(self, "_press_window_snap", None)
+            press_cursor = getattr(self, "_press_cursor", 0)
             self._press_pos = None
-            if suppressed or getattr(self, "_press_mod_held", False) or has_blocking_modifier_held():
+            self._press_window_snap = None
+            self._press_cursor = 0
+            if (
+                suppressed
+                or getattr(self, "_press_mod_held", False)
+                or has_blocking_modifier_held()
+                or has_window_moved(press_win_snap)
+            ):
                 self._last_up_time = 0.0
                 return
 
@@ -307,6 +328,7 @@ class MouseListener(QThread):
 
             if is_drag or is_multi_click:
                 self._pending_up_pos = up_pos
+                self._pending_cursors = (press_cursor, query_cursor_handle())
                 with GlobalConditionVariables.CV_MOUSE_LISTEN:
                     GlobalConditionVariables.CV_MOUSE_LISTEN.notify_all()
             else:

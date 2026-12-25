@@ -67,7 +67,7 @@ if(WIN32)
         assets/app.manifest
     )
     target_compile_definitions(not-powerful-translator PRIVATE NOMINMAX)
-    target_link_libraries(not-powerful-translator PRIVATE user32 dwmapi winmm ole32 oleaut32 uuid)
+    target_link_libraries(not-powerful-translator PRIVATE user32 gdi32 dwmapi winmm ole32 oleaut32 oleacc uuid)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 6.12 REQUIRED COMPONENTS DBus)
     target_link_libraries(not-powerful-translator PRIVATE Qt6::DBus)

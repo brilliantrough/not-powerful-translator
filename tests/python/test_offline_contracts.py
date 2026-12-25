@@ -268,9 +268,76 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
                     listener.on_click(200, 200, mouse.Button.left, True)
                     listener.on_click(260, 200, mouse.Button.left, False)
                 self.assertEqual(notify.call_count, 1)
+
+                # 拖动或缩放窗口本身时绝不触发划词取词
+                with mock.patch.object(selection_listener, "has_window_moved", return_value=True):
+                    listener.on_click(300, 300, mouse.Button.left, True)
+                    listener.on_click(380, 300, mouse.Button.left, False)
+                self.assertEqual(notify.call_count, 1)
         finally:
             RuntimeSettings.USE_MOUSE_LISTEN = orig_listen
             RuntimeSettings.USE_SELECT_TEXT = orig_select
+
+    def test_win_selection_strips_chromium_object_replacement_markers(self) -> None:
+        from desktop import win_selection
+
+        self.assertEqual(win_selection.strip_object_replacement_chars("plain text"), "plain text")
+        self.assertEqual(win_selection.strip_object_replacement_chars("hello\n\ufffc\nworld"), "helloworld")
+        self.assertEqual(win_selection.strip_object_replacement_chars("a\r\n\ufffc\r\nb"), "ab")
+        self.assertEqual(win_selection.strip_object_replacement_chars("line1\n\n\ufffc\nline2"), "line1\nline2")
+        self.assertEqual(win_selection.strip_object_replacement_chars("foo\ufffcbar"), "foobar")
+
+        # 50006(Image) / 50007(ListItem) 不得误拦，真正的 Header(50034)/HeaderItem(50035) 必须被过滤
+        self.assertNotIn(50006, win_selection._NON_TEXT_CONTROL_TYPES)
+        self.assertNotIn(50007, win_selection._NON_TEXT_CONTROL_TYPES)
+        self.assertIn(50034, win_selection._NON_TEXT_CONTROL_TYPES)
+        self.assertIn(50035, win_selection._NON_TEXT_CONTROL_TYPES)
+
+    def test_win_selection_restores_clipboard_on_delayed_ctrl_insert(self) -> None:
+        from desktop import win_selection
+
+        seq_calls = 0
+
+        class _FakeUser32:
+            def GetForegroundWindow(self):
+                return 100
+
+            def GetClipboardSequenceNumber(self):
+                nonlocal seq_calls
+                seq_calls += 1
+                # 首次采样与 Ctrl+Insert 轮询结束时仍为 10，随后慢应用落盘变为 11
+                return 10 if seq_calls <= 2 else 11
+
+            def CloseClipboard(self):
+                return True
+
+        fake_apis = {"user32": _FakeUser32()}
+        restored = []
+        with (
+            mock.patch.object(win_selection, "_win_apis", return_value=fake_apis),
+            mock.patch.object(win_selection, "_is_key_down", return_value=False),
+            mock.patch.object(win_selection, "has_blocking_modifier_held", return_value=False),
+            mock.patch.object(win_selection, "has_any_modifier_for_synthetic_copy", return_value=False),
+            mock.patch.object(win_selection, "is_own_or_shell_foreground", return_value=False),
+            mock.patch.object(win_selection, "_window_class_name", return_value="CASCADIA_HOSTING_WINDOW_CLASS"),
+            mock.patch.object(win_selection, "_try_read_via_uia", return_value=("", False, 50030)),
+            mock.patch.object(win_selection, "_allow_clipboard_fallback_by_cursor", return_value=True),
+            mock.patch.object(win_selection, "_capture_clipboard_snapshot", return_value=(True, False, [(13, b"old")])),
+            mock.patch.object(win_selection, "_send_atomic_copy_shortcut", return_value=True) as send_mock,
+            mock.patch.object(win_selection, "_poll_clipboard_changed", return_value=False),
+            mock.patch.object(win_selection, "_open_clipboard_retry", return_value=True),
+            mock.patch.object(win_selection, "_read_unicode_locked", return_value="late text"),
+            mock.patch.object(
+                win_selection,
+                "_restore_clipboard_locked",
+                side_effect=lambda _apis, was_empty, items: restored.append((was_empty, items)),
+            ),
+            mock.patch.object(win_selection.time, "sleep", return_value=None),
+        ):
+            text = win_selection.capture_windows_selection(10, 20)
+        self.assertEqual(text, "late text")
+        self.assertEqual(send_mock.call_count, 1)  # 终端不发第二次 Ctrl+C
+        self.assertEqual(restored, [(False, [(13, b"old")])])
 
 
 class UiThemeAndSettingsContractTests(unittest.TestCase):
