@@ -11,7 +11,7 @@
 [CmdletBinding()]
 param(
     [string]$QtPrefix = $(if ($env:QT_PREFIX) { $env:QT_PREFIX } else { "D:\Qt\6.12.0\msvc2022_64" }),
-    [string]$Version = "3.2.0",
+    [string]$Version = "3.3.0",
     [string]$SignCertPfx = "",
     [string]$SignCertPassword = "",
     [string]$SignCertThumbprint = "",

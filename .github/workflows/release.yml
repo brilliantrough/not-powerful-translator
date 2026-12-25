@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v3.2.0)"
+        description: "Release tag (e.g. v3.3.0)"
         required: true
-        default: "v3.2.0"
+        default: "v3.3.0"
 
 permissions:
   contents: read
@@ -94,7 +94,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build imagemagick \
+            build-essential cmake ninja-build pkg-config imagemagick \
             libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
             libx11-xcb-dev libxcb-cursor-dev libxcb-icccm4-dev \
             libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev \
