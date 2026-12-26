@@ -11,7 +11,18 @@ namespace MarkdownRenderer {
 namespace {
 
 constexpr const char *kMathFontStack =
-    "'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'DejaVu Math TeX Gyre', 'DejaVu Serif', 'Times New Roman', serif";
+    "'KaTeX_Main', 'KaTeX_Math', 'KaTeX_AMS', 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', "
+    "'DejaVu Math TeX Gyre', 'Times New Roman', 'Microsoft YaHei UI', 'Microsoft YaHei', "
+    "'Noto Sans CJK SC', 'Source Han Sans SC', serif";
+
+constexpr const char *kMathVarFontStack =
+    "'KaTeX_Math', 'KaTeX_Main', 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', "
+    "'DejaVu Math TeX Gyre', 'Times New Roman', 'Microsoft YaHei UI', 'Microsoft YaHei', "
+    "'Noto Sans CJK SC', 'Source Han Sans SC', serif";
+
+constexpr const char *kCodeFontStack =
+    "'Consolas', 'Cascadia Mono', 'JetBrains Mono', 'DejaVu Sans Mono', "
+    "'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', monospace";
 
 const QHash<QString, QString> &latexSymbolTable() {
     static const QHash<QString, QString> kSymbols = {
@@ -28,7 +39,7 @@ const QHash<QString, QString> &latexSymbolTable() {
         {"Xi", "Ξ"}, {"Pi", "Π"}, {"Sigma", "Σ"}, {"Upsilon", "Υ"},
         {"Phi", "Φ"}, {"Psi", "Ψ"}, {"Omega", "Ω"},
         // 运算符与关系符
-        {"times", "×"}, {"cdot", "·"}, {"cdots", "⋯"}, {"ldots", "…"}, {"dots", "…"},
+        {"times", "×"}, {"cdot", "⋅"}, {"cdots", "⋯"}, {"ldots", "…"}, {"dots", "…"},
         {"vdots", "⋮"}, {"ddots", "⋱"}, {"pm", "±"}, {"mp", "∓"}, {"div", "÷"},
         {"ast", "∗"}, {"star", "⋆"}, {"circ", "∘"}, {"bullet", "•"}, {"oplus", "⊕"}, {"otimes", "⊗"},
         {"le", "≤"}, {"leq", "≤"}, {"leqslant", "≤"},
@@ -113,6 +124,7 @@ struct LatexParser {
     int pos = 0;
     bool display = false;
     int depth = 0;
+    bool romanMode = false;
 
     bool atEnd() const { return pos >= src.size(); }
 
@@ -181,10 +193,10 @@ struct LatexParser {
         return inner;
     }
 
-    QString renderSub(const QString &subLatex, bool subDisplay) const {
+    QString renderSub(const QString &subLatex, bool subDisplay, bool subRoman = false) const {
         if (depth >= 12)
             return subLatex.toHtmlEscaped();
-        LatexParser child{subLatex, 0, subDisplay, depth + 1};
+        LatexParser child{subLatex, 0, subDisplay, depth + 1, subRoman};
         return child.parseAll();
     }
 
@@ -391,11 +403,14 @@ struct LatexParser {
             const QString content = readRawGroup();
             return QStringLiteral("<span style='font-style:normal;'>%1</span>").arg(content.toHtmlEscaped());
         }
-        if (cmd == QStringLiteral("mathbf") || cmd == QStringLiteral("boldsymbol") || cmd == QStringLiteral("bm")) {
-            return QStringLiteral("<b>%1</b>").arg(renderSub(readRawGroup(), false));
+        if (cmd == QStringLiteral("mathbf")) {
+            return QStringLiteral("<b>%1</b>").arg(renderSub(readRawGroup(), false, true));
+        }
+        if (cmd == QStringLiteral("boldsymbol") || cmd == QStringLiteral("bm")) {
+            return QStringLiteral("<b>%1</b>").arg(renderSub(readRawGroup(), false, false));
         }
         if (cmd == QStringLiteral("mathit")) {
-            return QStringLiteral("<i>%1</i>").arg(renderSub(readRawGroup(), false));
+            return QStringLiteral("<i>%1</i>").arg(renderSub(readRawGroup(), false, true));
         }
         if (cmd == QStringLiteral("mathbb")) {
             return mapBlackboardBold(readRawGroup().trimmed());
@@ -456,9 +471,12 @@ struct LatexParser {
                 ++pos;
                 out += QStringLiteral("−");
             } else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-                // 按 OneNote / LaTeX 数学排版习惯：拉丁变量字母斜体，数字与算符正体
+                // LaTeX 数学排版习惯：拉丁变量字母用 KaTeX_Math 斜体，正体命令/数字/算符保持正体
                 ++pos;
-                out += QStringLiteral("<i>%1</i>").arg(ch);
+                if (romanMode)
+                    out += QString(ch);
+                else
+                    out += QStringLiteral("<i class=\"math-var\">%1</i>").arg(ch);
             } else {
                 ++pos;
                 out += QString(ch).toHtmlEscaped();
@@ -629,21 +647,122 @@ QString extractBodyInnerHtml(const QString &qtHtml) {
     return m.hasMatch() ? m.captured(1) : qtHtml;
 }
 
+QString mergePreBlocks(const QString &html) {
+    static const QRegularExpression preRe(
+        QStringLiteral("<pre([^>]*)>(.*?)</pre>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression marginLeftRe(
+        QStringLiteral("margin-left:\\s*([^;\"']+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression innerSpanRe(
+        QStringLiteral("<span\\s+style=\"[^\"]*font-family:[^\"]*\">(.*?)</span>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression brOnlyRe(
+        QStringLiteral("^\\s*<br\\s*/?>\\s*$"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QString out;
+    out.reserve(html.size());
+    int lastEnd = 0;
+
+    QStringList runLines;
+    QString runIndent;
+    bool inRun = false;
+
+    auto flushRun = [&]() {
+        if (!inRun)
+            return;
+        const QString styleAttr = (!runIndent.isEmpty() && runIndent != QStringLiteral("0px"))
+            ? QStringLiteral(" style=\"margin:8px 0 8px %1;\"").arg(runIndent)
+            : QString();
+        out += QStringLiteral("<pre class=\"code-block\"%1>%2</pre>")
+            .arg(styleAttr, runLines.join(QLatin1Char('\n')));
+        runLines.clear();
+        runIndent.clear();
+        inRun = false;
+    };
+
+    auto it = preRe.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const QString between = html.mid(lastEnd, m.capturedStart() - lastEnd);
+        const QString attrs = m.captured(1);
+        const auto mlMatch = marginLeftRe.match(attrs);
+        const QString indent = mlMatch.hasMatch() ? mlMatch.captured(1).trimmed() : QString();
+
+        QString inner = m.captured(2);
+        if (brOnlyRe.match(inner).hasMatch()) {
+            inner.clear();
+        } else {
+            inner.replace(innerSpanRe, QStringLiteral("\\1"));
+        }
+
+        if (inRun && between.trimmed().isEmpty() && indent == runIndent) {
+            runLines << inner;
+        } else {
+            flushRun();
+            out += between;
+            runIndent = indent;
+            runLines << inner;
+            inRun = true;
+        }
+        lastEnd = m.capturedEnd();
+    }
+    flushRun();
+    out += html.mid(lastEnd);
+    return out;
+}
+
+QString normalizeInlineCodeSpans(QString html) {
+    // 仅在插入数学公式前调用：此时 Qt QTextDocument::toHtml() 仅对行内代码生成 font-family 内联样式
+    static const QRegularExpression plainCodeSpanRe(
+        QStringLiteral("<span\\s+style=\"\\s*font-family:[^;\"]+;?\\s*\">([^<]*)</span>"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression styledCodeSpanRe(
+        QStringLiteral("<span\\s+style=\"([^\"]*?)font-family:[^;\"]+;?([^\"]*)\">"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression preBlockRe(
+        QStringLiteral("<pre\\b[^>]*>.*?</pre>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    const QString codeRepl = QStringLiteral("<span style=\"\\1font-family:%1;background-color:#f4f4f5;padding:1px 4px;\\2\">")
+        .arg(QString::fromLatin1(kCodeFontStack));
+
+    auto transformSegment = [&](QString seg) {
+        seg.replace(plainCodeSpanRe, QStringLiteral("<code class=\"code-inline\">\\1</code>"));
+        seg.replace(styledCodeSpanRe, codeRepl);
+        return seg;
+    };
+
+    QString out;
+    out.reserve(html.size());
+    int lastEnd = 0;
+    auto it = preBlockRe.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += transformSegment(html.mid(lastEnd, m.capturedStart() - lastEnd));
+        out += m.captured(0);
+        lastEnd = m.capturedEnd();
+    }
+    out += transformSegment(html.mid(lastEnd));
+    return out;
+}
+
 QString polishMarkdownHtml(QString bodyHtml, const QVector<MathToken> &tokens) {
-    // Qt QTextDocument::toHtml() 会在 <p>/<h1> 等标签上输出固定样式，统一美化常见块级元素
-    bodyHtml.replace(
-        QRegularExpression(QStringLiteral("<pre([^>]*)>")),
-        QStringLiteral("<pre style='background:#f4f4f5;border:1px solid #e4e4e7;padding:8px 10px;margin:8px 0;font-family:monospace;white-space:pre-wrap;'>"));
+    // 1. 合并 Qt 逐行拆分的 <pre> 代码块并替换其硬编码的 Courier New / monospace
+    bodyHtml = mergePreBlocks(bodyHtml);
+    bodyHtml = normalizeInlineCodeSpans(std::move(bodyHtml));
     bodyHtml.replace(
         QRegularExpression(QStringLiteral("<blockquote([^>]*)>")),
-        QStringLiteral("<blockquote style='border-left:3px solid #93c5fd;background:#f8fafc;margin:8px 0;padding:6px 12px;color:#3f3f46;'>"));
+        QStringLiteral("<blockquote style=\"border-left:3px solid #93c5fd;background:#f8fafc;margin:8px 0;padding:6px 12px;color:#3f3f46;\">"));
 
+    // 2. 回填数学公式（使用 class + 显式样式，配合 sharedStylesheet 解决 Qt 子标签样式继承丢失问题）
     for (const MathToken &tok : tokens) {
         const QString mathHtml = renderLatexToHtml(tok.latex, tok.display);
         if (tok.display) {
             const QString block = QStringLiteral(
-                "<div style=\"background:#f8fafc;border:1px solid #e2e8f0;padding:10px 14px;margin:8px 0;"
-                "text-align:center;font-family:%1;font-size:16px;color:#0f172a;\">%2</div>")
+                "<div class=\"math-block\" style=\"background:#f8fafc;border:1px solid #e2e8f0;padding:10px 14px;margin:8px 0;"
+                "text-align:center;font-family:%1;font-size:1.18em;color:#0f172a;\">%2</div>")
                 .arg(QString::fromLatin1(kMathFontStack), mathHtml);
             // 去掉占位符外层多余的 <p> 包装（若有）
             const QRegularExpression wrappedRe(
@@ -655,7 +774,7 @@ QString polishMarkdownHtml(QString bodyHtml, const QVector<MathToken> &tokens) {
                 bodyHtml.replace(tok.placeholder, block);
         } else {
             const QString inlineSpan = QStringLiteral(
-                "<span style=\"font-family:%1;font-size:1.05em;color:#0f172a;\">%2</span>")
+                "<span class=\"math-inline\" style=\"font-family:%1;font-size:1.10em;color:#0f172a;\">%2</span>")
                 .arg(QString::fromLatin1(kMathFontStack), mathHtml);
             bodyHtml.replace(tok.placeholder, inlineSpan);
         }
@@ -665,8 +784,24 @@ QString polishMarkdownHtml(QString bodyHtml, const QVector<MathToken> &tokens) {
 
 } // namespace
 
+QString sharedStylesheet() {
+    const QString mathStack = QString::fromLatin1(kMathFontStack);
+    const QString mathVarStack = QString::fromLatin1(kMathVarFontStack);
+    const QString codeStack = QString::fromLatin1(kCodeFontStack);
+    return QStringLiteral(
+        "code, .code-inline { background-color: #f4f4f5; color: #1d4ed8; font-family: %1; font-size: 0.92em; padding: 1px 4px; }"
+        "pre, .code-block { background-color: #f4f4f5; border: 1px solid #e4e4e7; padding: 8px 10px; margin: 8px 0; font-family: %1; font-size: 0.92em; white-space: pre-wrap; }"
+        ".math-inline, .math-inline b, .math-inline sub, .math-inline sup, .math-inline span, .math-inline td,"
+        ".math-block, .math-block b, .math-block sub, .math-block sup, .math-block span, .math-block td { font-family: %2; }"
+        ".math-inline i, .math-block i { font-family: %2; font-style: italic; }"
+        ".math-inline i.math-var, .math-block i.math-var { font-family: %3; font-style: italic; }"
+        "table.math-tbl { border: none; margin: 0; }"
+        "table.math-tbl td { border: none; padding: 0; }")
+        .arg(codeStack, mathStack, mathVarStack);
+}
+
 QString renderLatexToHtml(const QString &latex, bool displayMode) {
-    LatexParser parser{latex.trimmed(), 0, displayMode, 0};
+    LatexParser parser{latex.trimmed(), 0, displayMode, 0, false};
     return parser.parseAll();
 }
 
@@ -706,16 +841,14 @@ QString renderMarkdownDocument(const QString &markdown, const QString &fontFamil
         "h1 { font-size: 1.35em; font-weight: 700; margin: 10px 0 6px 0; color: #09090b; }"
         "h2 { font-size: 1.2em; font-weight: 700; margin: 9px 0 5px 0; color: #09090b; }"
         "h3 { font-size: 1.08em; font-weight: 700; margin: 8px 0 4px 0; color: #18181b; }"
-        "code { background-color: #f4f4f5; color: #1d4ed8; font-family: monospace; padding: 1px 4px; }"
         "table { border-collapse: collapse; margin: 6px 0; }"
         "th, td { border: 1px solid #e4e4e7; padding: 4px 8px; }"
         "th { background-color: #f8fafc; font-weight: 700; }"
-        "table.math-tbl { border: none; margin: 0; }"
-        "table.math-tbl td { border: none; padding: 0; }"
-        "</style></head><body>%3</body></html>")
+        "%3"
+        "</style></head><body>%4</body></html>")
         .arg(fontStack)
         .arg(fontSizePt, 0, 'f', 1)
-        .arg(body);
+        .arg(sharedStylesheet(), body);
 }
 
 } // namespace MarkdownRenderer

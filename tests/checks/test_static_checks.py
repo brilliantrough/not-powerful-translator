@@ -142,6 +142,7 @@ class BoundaryCheckerTests(unittest.TestCase):
                 "  if (GetKeyState(VK_LBUTTON) & 0x8000) {}\n"
                 "  INPUT inputs[2] = {};\n"
                 "  inputs[0].ki.wVk = VK_CONTROL;\n"
+                "  inputs[1].ki.wVk = 'C';\n"
                 "  SendInput(2, inputs, sizeof(INPUT));\n"
                 "  Sleep(100);\n"
                 "  SendInput(2, inputs, sizeof(INPUT));\n"
@@ -160,10 +161,16 @@ class BoundaryCheckerTests(unittest.TestCase):
                 "    with kb.pressed(Key.ctrl):\n"
                 "        time.sleep(0.05)\n",
             )
+            _write(
+                root / "apps/python/desktop/win_selection.py",
+                "_VK_C = 0x43\n",
+            )
             errors = check_boundaries.check_repo(root)
             self.assertTrue(any("GetKeyState(VK_LBUTTON)" in e for e in errors), errors)
             self.assertTrue(any("Sleep" in e and "SendInput" in e for e in errors), errors)
             self.assertTrue(any("VK_CONTROL" in e for e in errors), errors)
+            self.assertTrue(any("Ctrl+C" in e and "MouseSelectionWin.cpp" in e for e in errors), errors)
+            self.assertTrue(any("Ctrl+C" in e and "win_selection.py" in e for e in errors), errors)
             self.assertTrue(any("EnumClipboardFormats" in e for e in errors), errors)
             self.assertTrue(any("pyperclip" in e for e in errors), errors)
             self.assertEqual(sum(1 for e in errors if "按住修饰键" in e), 2, errors)
@@ -179,8 +186,8 @@ class BoundaryCheckerTests(unittest.TestCase):
                 "  if (GetAsyncKeyState(VK_CONTROL) & 0x8000) return;\n"
                 "  INPUT inputs[4] = {};\n"
                 "  inputs[0].ki.wVk = VK_LCONTROL;\n"
-                "  inputs[1].ki.wVk = 'C';\n"
-                "  inputs[2].ki.wVk = 'C'; inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;\n"
+                "  inputs[1].ki.wVk = VK_INSERT;\n"
+                "  inputs[2].ki.wVk = VK_INSERT; inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;\n"
                 "  inputs[3].ki.wVk = VK_LCONTROL; inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;\n"
                 "  SendInput(4, inputs, sizeof(INPUT));\n"
                 "  if (OpenClipboard(nullptr)) {\n"

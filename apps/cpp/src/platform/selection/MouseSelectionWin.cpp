@@ -4,7 +4,7 @@
 // 2. 借鉴 0xfullex/selection-hook (MIT) 经实机验证的三级取词流水线：
 //    (a) Windows 原生 UI Automation（ElementFromHandle 探活 + 抬起点/焦点祖先链 TextPattern2/TextPattern/TextChildPattern + LegacyIAccessible + U+FFFC 清洗 + Chromium 首次唤醒重试）——零按键、零剪贴板触碰；
 //    (b) MSAA IAccessible（AccessibleObjectFromWindow，并识别文件/图标等非文本对象选区以阻断回退）+ Win32 EM_GETSEL；
-//    (c) 受控剪贴板回退（光标形态启发式 + 多格式含 CF_ENHMETAFILE 完整快照 + 先 Ctrl+Insert 后 Ctrl+C 单次原子 SendInput(4) 零 Sleep + 10ms 落盘等待 + 无条件恢复与 Win+V 屏蔽）。
+//    (c) 受控剪贴板回退（光标形态启发式 + 多格式含 CF_ENHMETAFILE 完整快照 + 仅 Ctrl+Insert 单次原子 SendInput(4) 零 Sleep、严禁模拟 Ctrl+C 以免向终端/Agent 发送 SIGINT + 10ms 落盘等待 + 无条件恢复与 Win+V 屏蔽）。
 //
 
 #include "platform/selection/MouseSelection.h"
@@ -36,7 +36,6 @@ constexpr int kSettleDelayMs = 25;
 constexpr int kChromiumUiaWakeRetryMs = 50;
 constexpr int kFallbackPollStepMs = 5;
 constexpr int kCtrlInsertWaitMs = 100;
-constexpr int kCtrlCWaitMs = 180;
 constexpr int kClipboardPostChangeSettleMs = 10;
 constexpr int kMaxSelectionChars = 32768;
 constexpr int kMaxPointAncestorHops = 14;
@@ -125,15 +124,6 @@ bool isChromiumForeground(HWND hwnd) {
         return false;
     return wcsncmp(cls, L"Chrome_WidgetWin_", 17) == 0
         || wcscmp(cls, L"MozillaWindowClass") == 0;
-}
-
-bool isTerminalWindow(HWND hwnd) {
-    wchar_t cls[64] = {};
-    if (!getWindowClassName(hwnd, cls, ARRAYSIZE(cls)))
-        return false;
-    return wcscmp(cls, L"ConsoleWindowClass") == 0
-        || wcscmp(cls, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0
-        || wcscmp(cls, L"mintty") == 0;
 }
 
 bool isShellDesktopForeground(HWND hwnd) {
@@ -411,11 +401,10 @@ QString readClipboardTextLocked() {
     return text;
 }
 
-bool sendAtomicCopyShortcut(WORD keyVk, bool extendedKey) {
-    // 严格遵守 D-001：单次原子 SendInput(4) 提交，显式 VK_LCONTROL + 扫描码，先松功能键再松左 Ctrl，零 Sleep 占键
+bool sendAtomicCtrlInsert() {
+    // 严格遵守 D-001：单次原子 SendInput(4) 仅发送 Ctrl+Insert（严禁 Ctrl+C），显式 VK_LCONTROL + 扫描码，先松 Insert 再松左 Ctrl，零 Sleep 占键
     const WORD ctrlScan = static_cast<WORD>(MapVirtualKeyW(VK_LCONTROL, MAPVK_VK_TO_VSC));
-    const WORD keyScan = static_cast<WORD>(MapVirtualKeyW(keyVk, MAPVK_VK_TO_VSC));
-    const DWORD extFlag = extendedKey ? KEYEVENTF_EXTENDEDKEY : 0;
+    const WORD keyScan = static_cast<WORD>(MapVirtualKeyW(VK_INSERT, MAPVK_VK_TO_VSC));
     INPUT inputs[4] = {};
 
     inputs[0].type = INPUT_KEYBOARD;
@@ -423,14 +412,14 @@ bool sendAtomicCopyShortcut(WORD keyVk, bool extendedKey) {
     inputs[0].ki.wScan = ctrlScan;
 
     inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = keyVk;
+    inputs[1].ki.wVk = VK_INSERT;
     inputs[1].ki.wScan = keyScan;
-    inputs[1].ki.dwFlags = extFlag;
+    inputs[1].ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
 
     inputs[2].type = INPUT_KEYBOARD;
-    inputs[2].ki.wVk = keyVk;
+    inputs[2].ki.wVk = VK_INSERT;
     inputs[2].ki.wScan = keyScan;
-    inputs[2].ki.dwFlags = extFlag | KEYEVENTF_KEYUP;
+    inputs[2].ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
 
     inputs[3].type = INPUT_KEYBOARD;
     inputs[3].ki.wVk = VK_LCONTROL;
@@ -1109,24 +1098,11 @@ struct MouseSelection::WinBackend {
             if (!snapshot.valid)
                 continue;
 
-            // 仅在首次合成按键前采样一次基线序列号，避免慢应用延迟落盘时漏恢复原剪贴板（遵守 D-001）
+            // 仅发送 Ctrl+Insert（绝不回退 Ctrl+C，防止向终端/Agent 发送 SIGINT）；采样基线序列号避免慢应用漏恢复剪贴板（遵守 D-001）
             const DWORD seqBefore = GetClipboardSequenceNumber();
             bool changed = false;
-            if (sendAtomicCopyShortcut(VK_INSERT, true)) {
+            if (sendAtomicCtrlInsert()) {
                 changed = pollClipboardChanged(seqBefore, kCtrlInsertWaitMs);
-            }
-
-            if (!changed && GetClipboardSequenceNumber() != seqBefore)
-                changed = true;
-
-            if (!changed && !isTerminalWindow(fg)
-                && !stopFlag.load(std::memory_order_relaxed)
-                && generation.load(std::memory_order_acquire) == job.generation
-                && !hasAnyModifierForSyntheticCopy()
-                && !isModifierKeyDown(VK_LBUTTON)) {
-                if (sendAtomicCopyShortcut('C', false)) {
-                    changed = pollClipboardChanged(seqBefore, kCtrlCWaitMs);
-                }
             }
 
             if (!changed && GetClipboardSequenceNumber() != seqBefore)

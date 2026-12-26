@@ -35,7 +35,7 @@ from core.dict_engine import (
     format_entry_plain_text,
     has_configured_openai_key,
 )
-from core.markdown_renderer import render_markdown_fragment
+from core.markdown_renderer import render_markdown_fragment, shared_markdown_css
 from ui.theme import (
     apply_windows_rounded_corners,
     build_css_font_stack,
@@ -295,8 +295,7 @@ def render_dict_card_html(
         ".ai-box { margin-top: 14px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; }"
         ".ai-title { font-size: 12px; font-weight: 700; color: #1d4ed8; margin-bottom: 8px; }"
         ".ai-body { font-size: 14px; line-height: 1.7; color: #18181b; }"
-        "table.math-tbl { border: none; margin: 0; }"
-        "table.math-tbl td { border: none; padding: 0; }"
+        f"{shared_markdown_css()}"
         "</style>"
     ]
 

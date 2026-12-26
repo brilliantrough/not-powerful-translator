@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
 import sys
 
 from PySide6.QtCore import QEvent, QObject, Qt
@@ -72,6 +73,39 @@ def build_css_font_stack(primary: str | None = None, platform: str | None = None
         if item not in ordered:
             ordered.append(item)
     return ", ".join(f'"{name}"' if " " in name else name for name in ordered)
+
+
+_BUNDLED_FONT_FILES = (
+    "KaTeX_Main-Regular.ttf",
+    "KaTeX_Main-Italic.ttf",
+    "KaTeX_Main-Bold.ttf",
+    "KaTeX_Main-BoldItalic.ttf",
+    "KaTeX_Math-Italic.ttf",
+    "KaTeX_Math-BoldItalic.ttf",
+    "KaTeX_AMS-Regular.ttf",
+)
+_BUNDLED_FONTS_LOADED = False
+_BUNDLED_FONT_FAMILIES: list[str] = []
+
+
+def load_bundled_fonts() -> list[str]:
+    """加载随应用内置的 KaTeX 数学字体（幂等），确保跨平台一致的公式排版。"""
+    global _BUNDLED_FONTS_LOADED
+    if _BUNDLED_FONTS_LOADED:
+        return list(_BUNDLED_FONT_FAMILIES)
+    _BUNDLED_FONTS_LOADED = True
+    fonts_dir = Path(__file__).resolve().parents[1] / "assets" / "fonts"
+    for filename in _BUNDLED_FONT_FILES:
+        path = fonts_dir / filename
+        if not path.is_file():
+            continue
+        font_id = QFontDatabase.addApplicationFont(str(path))
+        if font_id < 0:
+            continue
+        for fam in QFontDatabase.applicationFontFamilies(font_id):
+            if fam not in _BUNDLED_FONT_FAMILIES:
+                _BUNDLED_FONT_FAMILIES.append(fam)
+    return list(_BUNDLED_FONT_FAMILIES)
 
 
 def configure_high_dpi() -> None:
@@ -613,6 +647,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 
 def apply_app_theme(app) -> str:
     """为整个 QApplication 按平台应用原生清晰字体（DirectWrite/无断笔）与现代浅色主题。"""
+    load_bundled_fonts()
     family = resolve_ui_font_family()
     font = make_ui_font(10.5)
     # 必须先 setStyleSheet 再按类名 setFont：Windows Qt6 的 setStyleSheet 会重刷系统类字体表，
@@ -636,6 +671,7 @@ __all__ = [
     "build_app_stylesheet",
     "build_css_font_stack",
     "configure_high_dpi",
+    "load_bundled_fonts",
     "make_ui_font",
     "resolve_ui_font_family",
 ]

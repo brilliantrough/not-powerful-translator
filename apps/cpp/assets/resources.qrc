@@ -13,5 +13,12 @@
         <file alias="icon-more.svg">icons/icon-more.svg</file>
         <file alias="icon-copy.svg">icons/icon-copy.svg</file>
         <file alias="icon-speaker.svg">icons/icon-speaker.svg</file>
+        <file alias="fonts/KaTeX_Main-Regular.ttf">fonts/KaTeX_Main-Regular.ttf</file>
+        <file alias="fonts/KaTeX_Main-Italic.ttf">fonts/KaTeX_Main-Italic.ttf</file>
+        <file alias="fonts/KaTeX_Main-Bold.ttf">fonts/KaTeX_Main-Bold.ttf</file>
+        <file alias="fonts/KaTeX_Main-BoldItalic.ttf">fonts/KaTeX_Main-BoldItalic.ttf</file>
+        <file alias="fonts/KaTeX_Math-Italic.ttf">fonts/KaTeX_Math-Italic.ttf</file>
+        <file alias="fonts/KaTeX_Math-BoldItalic.ttf">fonts/KaTeX_Math-BoldItalic.ttf</file>
+        <file alias="fonts/KaTeX_AMS-Regular.ttf">fonts/KaTeX_AMS-Regular.ttf</file>
     </qresource>
 </RCC>

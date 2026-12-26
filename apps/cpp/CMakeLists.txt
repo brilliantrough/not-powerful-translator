@@ -102,6 +102,7 @@ option(NPT_BUILD_TESTS "Build C++ offline contract tests" ON)
 if(NPT_BUILD_TESTS)
     add_executable(npt_cpp_tests
         tests/test_cpp_contracts.cpp
+        assets/resources.qrc
         include/app/Version.h
         include/app/AppInstance.h src/app/AppInstance.cpp
         include/app/Settings.h src/app/Settings.cpp

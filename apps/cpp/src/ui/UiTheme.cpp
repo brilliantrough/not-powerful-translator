@@ -35,6 +35,16 @@ QStringList platformFontCandidates() {
 #endif
 }
 
+const char *const kBundledFontResources[] = {
+    ":/fonts/KaTeX_Main-Regular.ttf",
+    ":/fonts/KaTeX_Main-Italic.ttf",
+    ":/fonts/KaTeX_Main-Bold.ttf",
+    ":/fonts/KaTeX_Main-BoldItalic.ttf",
+    ":/fonts/KaTeX_Math-Italic.ttf",
+    ":/fonts/KaTeX_Math-BoldItalic.ttf",
+    ":/fonts/KaTeX_AMS-Regular.ttf",
+};
+
 const char *const kPerClassFontOverrides[] = {
     "QAbstractItemView",
     "QMenu",
@@ -79,6 +89,24 @@ protected:
 
 void configureHighDpi() {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+}
+
+QStringList loadBundledFonts() {
+    static QStringList cachedFamilies;
+    static bool loaded = false;
+    if (loaded)
+        return cachedFamilies;
+    loaded = true;
+    for (const char *res : kBundledFontResources) {
+        const int id = QFontDatabase::addApplicationFont(QString::fromLatin1(res));
+        if (id < 0)
+            continue;
+        for (const QString &fam : QFontDatabase::applicationFontFamilies(id)) {
+            if (!cachedFamilies.contains(fam))
+                cachedFamilies << fam;
+        }
+    }
+    return cachedFamilies;
 }
 
 QString resolveUiFontFamily() {
@@ -609,6 +637,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 }
 
 QString applyAppTheme(QApplication &app) {
+    loadBundledFonts();
     const QString family = resolveUiFontFamily();
     const QFont font = makeUiFont(10.5);
     // 必须先 setStyleSheet 再按类名 setFont：Windows Qt6 的 setStyleSheet 会重刷系统类字体表

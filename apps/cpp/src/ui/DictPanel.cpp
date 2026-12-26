@@ -587,8 +587,11 @@ QString DictPanel::renderDictCardHtml(
     }
 
     return QStringLiteral(
-        "<html><body style='font-family:%1;margin:0;padding:0;color:#18181b;background:#ffffff;'>%2</body></html>")
-        .arg(fontStack, blocks.join(QString()));
+        "<html><head><style>"
+        "body { font-family: %1; margin: 0; padding: 0; color: #18181b; background: #ffffff; }"
+        "%2"
+        "</style></head><body>%3</body></html>")
+        .arg(fontStack, MarkdownRenderer::sharedStylesheet(), blocks.join(QString()));
 }
 
 void DictPanel::applySettings() {

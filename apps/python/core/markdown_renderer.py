@@ -10,8 +10,20 @@ from PySide6.QtGui import QTextDocument
 _DEFAULT_CSS_FONT_STACK = '"Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif'
 
 _MATH_FONT_STACK = (
-    "'Cambria Math', 'STIX Two Math', 'Latin Modern Math', "
-    "'DejaVu Math TeX Gyre', 'DejaVu Serif', 'Times New Roman', serif"
+    "'KaTeX_Main', 'KaTeX_Math', 'KaTeX_AMS', 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', "
+    "'DejaVu Math TeX Gyre', 'Times New Roman', 'Microsoft YaHei UI', 'Microsoft YaHei', "
+    "'Noto Sans CJK SC', 'Source Han Sans SC', serif"
+)
+
+_MATH_VAR_FONT_STACK = (
+    "'KaTeX_Math', 'KaTeX_Main', 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', "
+    "'DejaVu Math TeX Gyre', 'Times New Roman', 'Microsoft YaHei UI', 'Microsoft YaHei', "
+    "'Noto Sans CJK SC', 'Source Han Sans SC', serif"
+)
+
+_CODE_FONT_STACK = (
+    "'Consolas', 'Cascadia Mono', 'JetBrains Mono', 'DejaVu Sans Mono', "
+    "'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', monospace"
 )
 
 _LATEX_SYMBOLS: dict[str, str] = {
@@ -25,7 +37,7 @@ _LATEX_SYMBOLS: dict[str, str] = {
     "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ",
     "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Upsilon": "Υ",
     "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
-    "times": "×", "cdot": "·", "cdots": "⋯", "ldots": "…", "dots": "…",
+    "times": "×", "cdot": "⋅", "cdots": "⋯", "ldots": "…", "dots": "…",
     "vdots": "⋮", "ddots": "⋱", "pm": "±", "mp": "∓", "div": "÷",
     "ast": "∗", "star": "⋆", "circ": "∘", "bullet": "•", "oplus": "⊕", "otimes": "⊗",
     "le": "≤", "leq": "≤", "leqslant": "≤", "ge": "≥", "geq": "≥", "geqslant": "≥",
@@ -64,7 +76,12 @@ _BB_MAP = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ
 _CAL_MAP = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵"))
 
 _BODY_RE = re.compile(r"<body[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
-_PRE_RE = re.compile(r"<pre([^>]*)>")
+_PRE_BLOCK_RE = re.compile(r"<pre([^>]*)>(.*?)</pre>", re.IGNORECASE | re.DOTALL)
+_MARGIN_LEFT_RE = re.compile(r"margin-left:\s*([^;\"']+)", re.IGNORECASE)
+_INNER_CODE_SPAN_RE = re.compile(r'<span\s+style="[^"]*font-family:[^"]*">(.*?)</span>', re.IGNORECASE | re.DOTALL)
+_BR_ONLY_RE = re.compile(r"^\s*<br\s*/?>\s*$", re.IGNORECASE)
+_PLAIN_CODE_SPAN_RE = re.compile(r'<span\s+style="\s*font-family:[^;"]+;?\s*">([^<]*)</span>', re.IGNORECASE)
+_STYLED_CODE_SPAN_RE = re.compile(r'<span\s+style="([^"]*?)font-family:[^;"]+;?([^"]*)">', re.IGNORECASE)
 _QUOTE_RE = re.compile(r"<blockquote([^>]*)>")
 
 
@@ -108,11 +125,12 @@ def _split_top_level(body: str, delim: str) -> list[str]:
 
 
 class _LatexParser:
-    def __init__(self, src: str, display: bool = False, depth: int = 0):
+    def __init__(self, src: str, display: bool = False, depth: int = 0, roman_mode: bool = False):
         self.src = src
         self.pos = 0
         self.display = display
         self.depth = depth
+        self.roman_mode = roman_mode
 
     def _skip_spaces(self):
         while self.pos < len(self.src) and self.src[self.pos].isspace():
@@ -173,10 +191,10 @@ class _LatexParser:
             self.pos += 1
         return inner
 
-    def _render_sub(self, sub: str, display: bool) -> str:
+    def _render_sub(self, sub: str, display: bool, roman_mode: bool = False) -> str:
         if self.depth >= 12:
             return html.escape(sub)
-        return _LatexParser(sub, display=display, depth=self.depth + 1).parse_all()
+        return _LatexParser(sub, display=display, depth=self.depth + 1, roman_mode=roman_mode).parse_all()
 
     def _render_env(self, env_name: str, body: str) -> str:
         if env_name in ("equation", "equation*"):
@@ -295,10 +313,12 @@ class _LatexParser:
             return f"{prefix}{body_html}" if (len(body_raw) <= 2 and " " not in body_raw) else f"{prefix}({body_html})"
         if cmd in ("text", "textrm", "mathrm", "operatorname", "mbox"):
             return f'<span style="font-style:normal;">{html.escape(self._read_group())}</span>'
-        if cmd in ("mathbf", "boldsymbol", "bm"):
-            return f"<b>{self._render_sub(self._read_group(), False)}</b>"
+        if cmd == "mathbf":
+            return f"<b>{self._render_sub(self._read_group(), False, roman_mode=True)}</b>"
+        if cmd in ("boldsymbol", "bm"):
+            return f"<b>{self._render_sub(self._read_group(), False, roman_mode=False)}</b>"
         if cmd == "mathit":
-            return f"<i>{self._render_sub(self._read_group(), False)}</i>"
+            return f"<i>{self._render_sub(self._read_group(), False, roman_mode=True)}</i>"
         if cmd == "mathbb":
             return "".join(_BB_MAP.get(c, html.escape(c)) for c in self._read_group().strip())
         if cmd in ("mathcal", "mathscr"):
@@ -340,7 +360,7 @@ class _LatexParser:
                 out.append("−")
             elif ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
                 self.pos += 1
-                out.append(f"<i>{ch}</i>")
+                out.append(ch if self.roman_mode else f'<i class="math-var">{ch}</i>')
             else:
                 self.pos += 1
                 out.append(html.escape(ch))
@@ -463,6 +483,80 @@ def _extract_math_placeholders(markdown: str) -> tuple[str, list[tuple[str, str,
     return "".join(out), tokens
 
 
+def shared_markdown_css() -> str:
+    """返回数学公式与代码块的共享 CSS（供完整文档与 DictPanel 嵌入片段复用）。"""
+    return (
+        f"code, .code-inline {{ background-color: #f4f4f5; color: #1d4ed8; font-family: {_CODE_FONT_STACK}; font-size: 0.92em; padding: 1px 4px; }}"
+        f"pre, .code-block {{ background-color: #f4f4f5; border: 1px solid #e4e4e7; padding: 8px 10px; margin: 8px 0; font-family: {_CODE_FONT_STACK}; font-size: 0.92em; white-space: pre-wrap; }}"
+        f".math-inline, .math-inline b, .math-inline sub, .math-inline sup, .math-inline span, .math-inline td,"
+        f".math-block, .math-block b, .math-block sub, .math-block sup, .math-block span, .math-block td {{ font-family: {_MATH_FONT_STACK}; }}"
+        f".math-inline i, .math-block i {{ font-family: {_MATH_FONT_STACK}; font-style: italic; }}"
+        f".math-inline i.math-var, .math-block i.math-var {{ font-family: {_MATH_VAR_FONT_STACK}; font-style: italic; }}"
+        "table.math-tbl { border: none; margin: 0; }"
+        "table.math-tbl td { border: none; padding: 0; }"
+    )
+
+
+def _merge_pre_blocks(body: str) -> str:
+    out: list[str] = []
+    last_end = 0
+    run_lines: list[str] = []
+    run_indent = ""
+    in_run = False
+
+    def flush() -> None:
+        nonlocal in_run, run_indent
+        if not in_run:
+            return
+        style_attr = f' style="margin:8px 0 8px {run_indent};"' if (run_indent and run_indent != "0px") else ""
+        out.append(f'<pre class="code-block"{style_attr}>{chr(10).join(run_lines)}</pre>')
+        run_lines.clear()
+        run_indent = ""
+        in_run = False
+
+    for match in _PRE_BLOCK_RE.finditer(body):
+        between = body[last_end:match.start()]
+        attrs = match.group(1)
+        ml_match = _MARGIN_LEFT_RE.search(attrs)
+        indent = ml_match.group(1).strip() if ml_match else ""
+        inner = match.group(2)
+        if _BR_ONLY_RE.match(inner):
+            inner = ""
+        else:
+            inner = _INNER_CODE_SPAN_RE.sub(r"\1", inner)
+
+        if in_run and not between.strip() and indent == run_indent:
+            run_lines.append(inner)
+        else:
+            flush()
+            out.append(between)
+            run_indent = indent
+            run_lines.append(inner)
+            in_run = True
+        last_end = match.end()
+
+    flush()
+    out.append(body[last_end:])
+    return "".join(out)
+
+
+def _normalize_inline_code_spans(body: str) -> str:
+    code_repl = f'<span style="\\1font-family:{_CODE_FONT_STACK};background-color:#f4f4f5;padding:1px 4px;\\2">'
+
+    def transform(seg: str) -> str:
+        seg = _PLAIN_CODE_SPAN_RE.sub(r'<code class="code-inline">\1</code>', seg)
+        return _STYLED_CODE_SPAN_RE.sub(code_repl, seg)
+
+    out: list[str] = []
+    last_end = 0
+    for match in _PRE_BLOCK_RE.finditer(body):
+        out.append(transform(body[last_end:match.start()]))
+        out.append(match.group(0))
+        last_end = match.end()
+    out.append(transform(body[last_end:]))
+    return "".join(out)
+
+
 def render_markdown_fragment(markdown: str) -> str:
     if not (markdown or "").strip():
         return ""
@@ -473,11 +567,8 @@ def render_markdown_fragment(markdown: str) -> str:
     match = _BODY_RE.search(raw_html)
     body = match.group(1) if match else raw_html
 
-    body = _PRE_RE.sub(
-        '<pre style="background:#f4f4f5;border:1px solid #e4e4e7;padding:8px 10px;'
-        'margin:8px 0;font-family:monospace;white-space:pre-wrap;">',
-        body,
-    )
+    body = _merge_pre_blocks(body)
+    body = _normalize_inline_code_spans(body)
     body = _QUOTE_RE.sub(
         '<blockquote style="border-left:3px solid #93c5fd;background:#f8fafc;'
         'margin:8px 0;padding:6px 12px;color:#3f3f46;">',
@@ -488,8 +579,8 @@ def render_markdown_fragment(markdown: str) -> str:
         math_html = render_latex_to_html(latex, display_mode=display)
         if display:
             block = (
-                f'<div style="background:#f8fafc;border:1px solid #e2e8f0;padding:10px 14px;margin:8px 0;'
-                f'text-align:center;font-family:{_MATH_FONT_STACK};font-size:16px;color:#0f172a;">{math_html}</div>'
+                f'<div class="math-block" style="background:#f8fafc;border:1px solid #e2e8f0;padding:10px 14px;margin:8px 0;'
+                f'text-align:center;font-family:{_MATH_FONT_STACK};font-size:1.18em;color:#0f172a;">{math_html}</div>'
             )
             wrapped_re = re.compile(
                 rf"<p[^>]*>\s*(?:<span[^>]*>)?{re.escape(ph)}(?:</span>)?\s*</p>"
@@ -500,7 +591,7 @@ def render_markdown_fragment(markdown: str) -> str:
                 body = body.replace(ph, block)
         else:
             inline = (
-                f'<span style="font-family:{_MATH_FONT_STACK};font-size:1.05em;color:#0f172a;">{math_html}</span>'
+                f'<span class="math-inline" style="font-family:{_MATH_FONT_STACK};font-size:1.10em;color:#0f172a;">{math_html}</span>'
             )
             body = body.replace(ph, inline)
     return body
@@ -524,12 +615,10 @@ def render_markdown_document(
         "h1 { font-size: 1.35em; font-weight: 700; margin: 10px 0 6px 0; color: #09090b; }"
         "h2 { font-size: 1.2em; font-weight: 700; margin: 9px 0 5px 0; color: #09090b; }"
         "h3 { font-size: 1.08em; font-weight: 700; margin: 8px 0 4px 0; color: #18181b; }"
-        "code { background-color: #f4f4f5; color: #1d4ed8; font-family: monospace; padding: 1px 4px; }"
         "table { border-collapse: collapse; margin: 6px 0; }"
         "th, td { border: 1px solid #e4e4e7; padding: 4px 8px; }"
         "th { background-color: #f8fafc; font-weight: 700; }"
-        "table.math-tbl { border: none; margin: 0; }"
-        "table.math-tbl td { border: none; padding: 0; }"
+        f"{shared_markdown_css()}"
         f"</style></head><body>{body}</body></html>"
     )
 
@@ -538,4 +627,5 @@ __all__ = [
     "render_latex_to_html",
     "render_markdown_document",
     "render_markdown_fragment",
+    "shared_markdown_css",
 ]

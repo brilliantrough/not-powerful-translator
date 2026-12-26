@@ -57,6 +57,9 @@ CPP_SPLIT_SENDINPUT_SLEEP_RE = re.compile(
     re.DOTALL,
 )
 CPP_GENERIC_VK_CTRL_RE = re.compile(r"\.wVk\s*=\s*VK_CONTROL\b")
+CPP_SYNTHETIC_CTRL_C_RE = re.compile(
+    r"(?:\.wVk\s*=\s*(?:'C'|0x43\b|67\b)|\bsendAtomicCopyShortcut\s*\(\s*(?:'C'|0x43\b|67\b))"
+)
 CPP_GETKEYSTATE_LBUTTON_RE = re.compile(r"\bGetKeyState\s*\(\s*VK_LBUTTON\s*\)")
 PY_MODIFIER_KEYS = {
     "ctrl", "ctrl_l", "ctrl_r",
@@ -186,6 +189,28 @@ def _check_python_modifier_sleep(tree: ast.AST, rel: str) -> list[str]:
     return errors
 
 
+def _check_python_synthetic_ctrl_c(tree: ast.AST, rel: str) -> list[str]:
+    """禁止 Python 划词模块模拟 Ctrl+C（0x43），避免向 Electron/IDE/网页终端发送 SIGINT。"""
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            is_vk_c_name = any(
+                isinstance(t, ast.Name) and t.id.upper() in {"_VK_C", "VK_C"}
+                for t in node.targets
+            )
+            is_wvk_c_val = (
+                any(isinstance(t, ast.Attribute) and t.attr == "wVk" for t in node.targets)
+                and isinstance(node.value, ast.Constant)
+                and node.value.value == 0x43
+            )
+            if is_vk_c_name or is_wvk_c_val:
+                errors.append(
+                    f"{rel}:{node.lineno}: 划词取词禁止模拟 Ctrl+C（会向 Electron/IDE/网页终端发送 SIGINT 杀掉运行中的进程）；"
+                    "请仅使用原生选区/UIA 或 Ctrl+Insert。"
+                )
+    return errors
+
+
 def _check_python_imports(root: Path) -> list[str]:
     errors: list[str] = []
     for path in _iter_python_files(root):
@@ -237,6 +262,8 @@ def _check_python_imports(root: Path) -> list[str]:
                     )
 
         errors.extend(_check_python_modifier_sleep(tree, rel))
+        if is_selection:
+            errors.extend(_check_python_synthetic_ctrl_c(tree, rel))
     return errors
 
 
@@ -397,6 +424,11 @@ def _check_cpp_sources(root: Path) -> list[str]:
                 errors.append(
                     f"{rel}: `SendInput` 禁止使用通用 `VK_CONTROL`；"
                     "请显式使用带扫描码的 `VK_LCONTROL` / `VK_RCONTROL` 并在同一次原子提交中释放。"
+                )
+            if CPP_SYNTHETIC_CTRL_C_RE.search(stripped):
+                errors.append(
+                    f"{rel}: 划词取词 `SendInput` 禁止模拟 Ctrl+C（会向 Electron/IDE/网页终端发送 SIGINT 杀掉运行中的进程）；"
+                    "请仅使用 UIA/MSAA/EM_GETSEL 或 Ctrl+Insert。"
                 )
             if re.search(r"\b(?:OpenClipboard|GetClipboardData)\s*\(", stripped):
                 if not (

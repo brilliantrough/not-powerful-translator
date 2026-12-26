@@ -1,7 +1,7 @@
 """Windows 11 无侵入划词取词模块（遵循 D-001，借鉴 0xfullex/selection-hook (MIT) 实机策略）：
 
 1. 首选 Windows 原生 UI Automation（ElementFromHandle 探活 + 抬起点/焦点祖先链 TextPattern + U+FFFC 清洗 + Chromium 首次唤醒重试），零按键、零剪贴板触碰。
-2. 仅当非控件区真实拖拽/双击、无窗口拖动/缩放、光标启发式通过且 UIA 无文本时，执行多格式剪贴板完整备份（跳过系统派生格式）+ 先 Ctrl+Insert 后 Ctrl+C 单次原子 SendInput(4)（先松功能键后松左 Ctrl，零 sleep 占键，终端跳过 Ctrl+C）+ 10ms 落盘等待 + 无条件恢复原剪贴板并标记屏蔽 Win+V 历史。
+2. 仅当非控件区真实拖拽/双击、无窗口拖动/缩放、光标启发式通过且 UIA 无文本时，执行多格式剪贴板完整备份（跳过系统派生格式）+ 仅 Ctrl+Insert 单次原子 SendInput(4)（先松 Insert 后松左 Ctrl，零 sleep 占键，严禁模拟 Ctrl+C 以免向终端/Agent 发送 SIGINT）+ 10ms 落盘等待 + 无条件恢复原剪贴板并标记屏蔽 Win+V 历史。
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ _VK_LMENU = 0xA4
 _VK_RMENU = 0xA5
 _VK_LWIN = 0x5B
 _VK_RWIN = 0x5C
-_VK_C = 0x43
 
 _INPUT_KEYBOARD = 1
 _KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -97,11 +96,6 @@ _SHELL_DESKTOP_CLASSES = {
     "WorkerW",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
-}
-_TERMINAL_CLASSES = {
-    "ConsoleWindowClass",
-    "CASCADIA_HOSTING_WINDOW_CLASS",
-    "mintty",
 }
 
 _UIA_TEXT_PATTERN_ID = 10014
@@ -707,11 +701,10 @@ def _read_unicode_locked(apis) -> str:
         kernel32.GlobalUnlock(hdata)
 
 
-def _send_atomic_copy_shortcut(apis, key_vk: int, extended: bool = False) -> bool:
+def _send_atomic_ctrl_insert(apis) -> bool:
     user32 = apis["user32"]
     ctrl_scan = user32.MapVirtualKeyW(_VK_LCONTROL, _MAPVK_VK_TO_VSC)
-    key_scan = user32.MapVirtualKeyW(key_vk, _MAPVK_VK_TO_VSC)
-    ext_flag = _KEYEVENTF_EXTENDEDKEY if extended else 0
+    key_scan = user32.MapVirtualKeyW(_VK_INSERT, _MAPVK_VK_TO_VSC)
     arr = (_INPUT * 4)()
 
     arr[0].type = _INPUT_KEYBOARD
@@ -719,14 +712,14 @@ def _send_atomic_copy_shortcut(apis, key_vk: int, extended: bool = False) -> boo
     arr[0].union.ki.wScan = ctrl_scan
 
     arr[1].type = _INPUT_KEYBOARD
-    arr[1].union.ki.wVk = key_vk
+    arr[1].union.ki.wVk = _VK_INSERT
     arr[1].union.ki.wScan = key_scan
-    arr[1].union.ki.dwFlags = ext_flag
+    arr[1].union.ki.dwFlags = _KEYEVENTF_EXTENDEDKEY
 
     arr[2].type = _INPUT_KEYBOARD
-    arr[2].union.ki.wVk = key_vk
+    arr[2].union.ki.wVk = _VK_INSERT
     arr[2].union.ki.wScan = key_scan
-    arr[2].union.ki.dwFlags = ext_flag | _KEYEVENTF_KEYUP
+    arr[2].union.ki.dwFlags = _KEYEVENTF_EXTENDEDKEY | _KEYEVENTF_KEYUP
 
     arr[3].type = _INPUT_KEYBOARD
     arr[3].union.ki.wVk = _VK_LCONTROL
@@ -786,15 +779,8 @@ def capture_windows_selection(up_x: int, up_y: int, down_cursor: int = 0, up_cur
 
     seq_before = int(user32.GetClipboardSequenceNumber())
     changed = False
-    if _send_atomic_copy_shortcut(apis, _VK_INSERT, extended=True):
+    if _send_atomic_ctrl_insert(apis):
         changed = _poll_clipboard_changed(user32, seq_before, 20)
-
-    if not changed and int(user32.GetClipboardSequenceNumber()) != seq_before:
-        changed = True
-
-    if not changed and fg_cls not in _TERMINAL_CLASSES and not has_any_modifier_for_synthetic_copy() and not _is_key_down(_VK_LBUTTON):
-        if _send_atomic_copy_shortcut(apis, _VK_C, extended=False):
-            changed = _poll_clipboard_changed(user32, seq_before, 36)
 
     if not changed and int(user32.GetClipboardSequenceNumber()) != seq_before:
         changed = True

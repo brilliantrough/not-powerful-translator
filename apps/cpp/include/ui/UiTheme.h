@@ -3,6 +3,7 @@
 
 #include <QFont>
 #include <QString>
+#include <QStringList>
 
 class QApplication;
 class QWidget;
@@ -10,6 +11,7 @@ class QWidget;
 namespace UiTheme {
 
 void configureHighDpi();
+QStringList loadBundledFonts();
 QString resolveUiFontFamily();
 QString buildCssFontStack(const QString &primary = {});
 QFont makeUiFont(double pointSize = 10.5, QFont::Weight weight = QFont::Normal);

@@ -296,22 +296,22 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
     def test_win_selection_restores_clipboard_on_delayed_ctrl_insert(self) -> None:
         from desktop import win_selection
 
-        seq_calls = 0
+        # 第一次调用：采样 10 -> 轮询后慢应用落盘变为 11（须读出并恢复剪贴板）
+        # 第二次调用：采样 42 -> 轮询后仍为 42（如 Orca/Electron 终端不响应 Ctrl+Insert，静默退出且绝不发 Ctrl+C）
+        seq_values = iter((10, 11, 42, 42))
 
         class _FakeUser32:
             def GetForegroundWindow(self):
                 return 100
 
             def GetClipboardSequenceNumber(self):
-                nonlocal seq_calls
-                seq_calls += 1
-                # 首次采样与 Ctrl+Insert 轮询结束时仍为 10，随后慢应用落盘变为 11
-                return 10 if seq_calls <= 2 else 11
+                return next(seq_values)
 
             def CloseClipboard(self):
                 return True
 
         fake_apis = {"user32": _FakeUser32()}
+        self.assertFalse(hasattr(win_selection, "_VK_C"))
         restored = []
         with (
             mock.patch.object(win_selection, "_win_apis", return_value=fake_apis),
@@ -319,11 +319,11 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
             mock.patch.object(win_selection, "has_blocking_modifier_held", return_value=False),
             mock.patch.object(win_selection, "has_any_modifier_for_synthetic_copy", return_value=False),
             mock.patch.object(win_selection, "is_own_or_shell_foreground", return_value=False),
-            mock.patch.object(win_selection, "_window_class_name", return_value="CASCADIA_HOSTING_WINDOW_CLASS"),
+            mock.patch.object(win_selection, "_window_class_name", return_value="Chrome_WidgetWin_1"),
             mock.patch.object(win_selection, "_try_read_via_uia", return_value=("", False, 50030)),
             mock.patch.object(win_selection, "_allow_clipboard_fallback_by_cursor", return_value=True),
             mock.patch.object(win_selection, "_capture_clipboard_snapshot", return_value=(True, False, [(13, b"old")])),
-            mock.patch.object(win_selection, "_send_atomic_copy_shortcut", return_value=True) as send_mock,
+            mock.patch.object(win_selection, "_send_atomic_ctrl_insert", return_value=True) as send_mock,
             mock.patch.object(win_selection, "_poll_clipboard_changed", return_value=False),
             mock.patch.object(win_selection, "_open_clipboard_retry", return_value=True),
             mock.patch.object(win_selection, "_read_unicode_locked", return_value="late text"),
@@ -335,9 +335,14 @@ class DictEngineAndPanelContractTests(unittest.TestCase):
             mock.patch.object(win_selection.time, "sleep", return_value=None),
         ):
             text = win_selection.capture_windows_selection(10, 20)
-        self.assertEqual(text, "late text")
-        self.assertEqual(send_mock.call_count, 1)  # 终端不发第二次 Ctrl+C
-        self.assertEqual(restored, [(False, [(13, b"old")])])
+            self.assertEqual(text, "late text")
+            self.assertEqual(send_mock.call_count, 1)  # 仅发一次 Ctrl+Insert，绝不回退 Ctrl+C
+            self.assertEqual(restored, [(False, [(13, b"old")])])
+
+            send_mock.reset_mock()
+            self.assertEqual(win_selection.capture_windows_selection(10, 20), "")
+            self.assertEqual(send_mock.call_count, 1)
+            self.assertEqual(len(restored), 1)
 
 
 class UiThemeAndSettingsContractTests(unittest.TestCase):
@@ -451,27 +456,74 @@ class UiThemeAndSettingsContractTests(unittest.TestCase):
             card.clear_output()
             card.append_output_chunk("**公式**：$x^2 + y^2$", flush_immediately=True)
             self.assertEqual(card.raw_output_text(), "**公式**：$x^2 + y^2$")
-            self.assertIn("Cambria Math", card.output_view.toHtml())
+            self.assertIn("KaTeX_Main", card.output_view.toHtml())
             card.set_markdown_enabled(False)
             self.assertEqual(card.output_view.toPlainText(), "**公式**：$x^2 + y^2$")
         finally:
             card.close()
 
     def test_markdown_math_and_prompt_and_voice_contracts(self) -> None:
+        from PySide6.QtGui import QTextDocument
+
         from app.runtime_state import Settings
         from core.dict_engine import build_youdao_voice_url
         from core.engines.registry import available_specs, create_engine, find_engine_spec
         from core.markdown_renderer import render_markdown_document
         from core.engines.openai import build_system_prompt
+        from ui.theme import load_bundled_fonts
+
+        bundled = load_bundled_fonts()
+        self.assertIn("KaTeX_Main", bundled)
+        self.assertIn("KaTeX_Math", bundled)
+        self.assertIn("KaTeX_AMS", bundled)
 
         html = render_markdown_document(
-            r"当 $x > 0$ 时，$$S = \sum_{i=1}^{n} \frac{x_i}{2}$$ 且价格 $5 到 $10 不变。"
+            r"当 $x_i + 123 > 0$ 时，$$S = \sum_{i=1}^{n} \frac{x_i}{2}$$ 且价格 $5 到 $10 不变，行内代码 `foo_bar 中文`。"
+            + "\n\n```python\n# 中文注释\nx = 1\n\ny = 2\n```\n"
         )
-        self.assertIn('style="font-family:\'Cambria Math\'', html)
-        self.assertIn("<i>x</i> &gt; 0", html)
+        self.assertIn('style="font-family:\'KaTeX_Main\'', html)
+        self.assertIn("'Cambria Math'", html)
+        self.assertIn('<i class="math-var">x</i><sub><i class="math-var">i</i></sub> + 123 &gt; 0', html)
         self.assertIn("∑", html)
-        self.assertIn("<i>i</i>=1", html)
+        self.assertIn('<i class="math-var">i</i>=1', html)
         self.assertIn("$5 到 $10", html)
+        self.assertIn('<code class="code-inline">foo_bar 中文</code>', html)
+        self.assertEqual(html.count('<pre class="code-block"'), 1)
+        self.assertIn("# 中文注释\nx = 1\n\ny = 2", html)
+        self.assertNotIn("font-family:'Courier New'", html)
+        self.assertNotIn("font-family:'monospace'", html)
+
+        # 实测 QTextDocument 解析后的子标签字体继承与代码回退链
+        doc = QTextDocument()
+        doc.setHtml(html)
+        saw_var = saw_digit = saw_inline = saw_block = False
+        blk = doc.begin()
+        while blk.isValid():
+            it = blk.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                if frag.isValid():
+                    txt = frag.text()
+                    fams = list(frag.charFormat().fontFamilies() or [])
+                    if txt == "x" and frag.charFormat().fontItalic():
+                        self.assertEqual(fams[0], "KaTeX_Math")
+                        saw_var = True
+                    elif "+ 123" in txt:
+                        self.assertEqual(fams[0], "KaTeX_Main")
+                        saw_digit = True
+                    elif "foo_bar 中文" in txt:
+                        self.assertEqual(fams[0], "Consolas")
+                        self.assertIn("Microsoft YaHei UI", fams)
+                        self.assertIn("Noto Sans CJK SC", fams)
+                        saw_inline = True
+                    elif "# 中文注释" in txt:
+                        self.assertEqual(fams[0], "Consolas")
+                        self.assertIn("Microsoft YaHei UI", fams)
+                        self.assertIn("Noto Sans CJK SC", fams)
+                        saw_block = True
+                it += 1
+            blk = blk.next()
+        self.assertTrue(saw_var and saw_digit and saw_inline and saw_block)
 
         # 嵌套不同环境与代码围栏保护
         nested = render_markdown_document(

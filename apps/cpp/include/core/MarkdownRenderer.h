@@ -5,6 +5,9 @@
 
 namespace MarkdownRenderer {
 
+// 返回数学公式与代码块的共享 CSS（供完整文档与 DictPanel 嵌入片段复用）
+QString sharedStylesheet();
+
 // 将单段 LaTeX 数学表达式转为 Qt QTextDocument 兼容的富文本 HTML
 QString renderLatexToHtml(const QString &latex, bool displayMode);
 

@@ -13,6 +13,9 @@
 #include <QDir>
 #include <QFont>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextFragment>
 #include <cstdlib>
 #include <iostream>
 
@@ -29,7 +32,11 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     UiTheme::applyAppTheme(app);
 
-    // 1. UiTheme per-class DirectWrite hinting overrides
+    // 1. UiTheme bundled KaTeX math fonts & per-class DirectWrite hinting overrides
+    const QStringList bundledFonts = UiTheme::loadBundledFonts();
+    CHECK(bundledFonts.contains("KaTeX_Main") && bundledFonts.contains("KaTeX_Math")
+              && bundledFonts.contains("KaTeX_AMS"),
+          "bundled KaTeX math fonts registered from Qt resources");
     for (const char *cls : {"QAbstractItemView", "QMenu", "QMenuBar", "QMessageBox", "QStatusBar"}) {
         CHECK(app.font(cls).hintingPreference() == QFont::PreferNoHinting,
               std::string("per-class font should keep PreferNoHinting: ") + cls);
@@ -253,20 +260,68 @@ int main(int argc, char *argv[]) {
           "latex literal HTML escaped");
 
     const QString mdDoc = MarkdownRenderer::renderMarkdownDocument(
-        "## 标题\n\n给定 **$x_i^2$** 且 $x > 0$，价格为 $10 或 $20，代码 `$a+b$`，字面量 NPTMATHINLINE0END。\n\n$$\\begin{aligned} A &= \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix} \\end{aligned}$$\n\n未闭合 $$E = mc",
+        "## 标题\n\n给定 **$x_i^2 + 123$** 且 $x > 0$，价格为 $10 或 $20，代码 `$a+b$ 中文`，字面量 NPTMATHINLINE0END。\n\n```cpp\n// 中文注释\nint a = 1;\n\nint b = 2;\n```\n\n$$\\begin{aligned} A &= \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix} \\end{aligned}$$\n\n未闭合 $$E = mc",
         "Noto Sans CJK SC",
         12.0);
-    CHECK(mdDoc.contains("标题") && mdDoc.contains("<sub><i>i</i></sub>") && mdDoc.contains("<sup>2</sup>"),
-          "markdown heading + inline math with italic variables");
-    CHECK(mdDoc.contains("<i>x</i> &gt; 0") && !mdDoc.contains("$x > 0$"), "inline comparison math rendered");
-    CHECK(mdDoc.contains("style=\"font-family:'Cambria Math'") && !mdDoc.contains("style='font-family:'"),
-          "math style attribute properly double-quoted for Cambria Math");
+    CHECK(mdDoc.contains("标题") && mdDoc.contains("<sub><i class=\"math-var\">i</i></sub>")
+              && mdDoc.contains("<sup>2</sup>"),
+          "markdown heading + inline math with KaTeX_Math italic variables");
+    CHECK(mdDoc.contains("<i class=\"math-var\">x</i> &gt; 0") && !mdDoc.contains("$x > 0$"),
+          "inline comparison math rendered");
+    CHECK(mdDoc.contains("style=\"font-family:'KaTeX_Main'") && mdDoc.contains("'Cambria Math'")
+              && !mdDoc.contains("style='font-family:'"),
+          "math style uses KaTeX_Main with layered fallback");
     CHECK(mdDoc.contains("$10") && mdDoc.contains("$20"), "currency not treated as math");
-    CHECK(mdDoc.contains("$a+b$"), "inline code protected from math parsing");
+    CHECK(mdDoc.contains("<code class=\"code-inline\">$a+b$ 中文</code>"),
+          "inline code promoted to code-inline and protected from math parsing");
+    CHECK(mdDoc.count("<pre class=\"code-block\"") == 1 && mdDoc.contains("// 中文注释\nint a = 1;\n\nint b = 2;"),
+          "multi-line fenced code merged into one code-block preserving blank lines");
+    CHECK(!mdDoc.contains("font-family:'Courier New'") && !mdDoc.contains("font-family:'monospace'"),
+          "Qt raw fixed-font inline spans stripped");
     CHECK(mdDoc.contains("NPTMATHINLINE0END"), "literal placeholder text preserved without collision");
     CHECK(mdDoc.contains("math-tbl") && mdDoc.contains("(") && mdDoc.contains("4") && !mdDoc.contains("\\begin{pmatrix}"),
           "nested heterogeneous aligned+pmatrix rendered without spreadsheet borders");
     CHECK(mdDoc.contains("未闭合 $$E = mc"), "unclosed streaming math stays readable");
+
+    // Verify Qt QTextDocument actually keeps math & code font stacks on nested tags (no body fallback bug)
+    QTextDocument parsedDoc;
+    parsedDoc.setHtml(mdDoc);
+    bool sawMathVar = false;
+    bool sawMathDigit = false;
+    bool sawInlineCode = false;
+    bool sawCodeBlock = false;
+    for (QTextBlock blk = parsedDoc.begin(); blk.isValid(); blk = blk.next()) {
+        for (auto it = blk.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QString txt = frag.text();
+            const QStringList fams = frag.charFormat().fontFamilies().toStringList();
+            if (txt == QStringLiteral("i") && frag.charFormat().fontItalic()) {
+                CHECK(!fams.isEmpty() && fams.first() == QStringLiteral("KaTeX_Math"),
+                      "subscript variable keeps KaTeX_Math instead of falling back to body UI font");
+                sawMathVar = true;
+            } else if (txt.contains(QStringLiteral("+ 123"))) {
+                CHECK(!fams.isEmpty() && fams.first() == QStringLiteral("KaTeX_Main"),
+                      "math digits keep KaTeX_Main");
+                sawMathDigit = true;
+            } else if (txt.contains(QStringLiteral("$a+b$ 中文"))) {
+                CHECK(!fams.isEmpty() && fams.first() == QStringLiteral("Consolas")
+                          && fams.contains(QStringLiteral("Microsoft YaHei UI"))
+                          && fams.contains(QStringLiteral("Noto Sans CJK SC")),
+                      "inline code uses Consolas with Chinese fallback stack");
+                sawInlineCode = true;
+            } else if (txt.contains(QStringLiteral("// 中文注释"))) {
+                CHECK(!fams.isEmpty() && fams.first() == QStringLiteral("Consolas")
+                          && fams.contains(QStringLiteral("Microsoft YaHei UI"))
+                          && fams.contains(QStringLiteral("Noto Sans CJK SC")),
+                      "code block uses Consolas with Chinese fallback stack");
+                sawCodeBlock = true;
+            }
+        }
+    }
+    CHECK(sawMathVar && sawMathDigit && sawInlineCode && sawCodeBlock,
+          "QTextDocument verified math variable, math digit, inline code, and code block fonts");
 
     const QString webPrompt = OpenAIEngine::buildSystemPrompt("en", "web_academic");
     CHECK(webPrompt.contains("LaTeX") && webPrompt.contains("Markdown") && webPrompt.contains("纵向"),
