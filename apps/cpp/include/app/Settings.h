@@ -93,6 +93,9 @@ public:
     static bool check_openai_api();
     static bool check_baidu_api();
     static std::string resolve_openai_base_url();
+    static std::string resolve_default_settings_file();
+    static std::string resolve_legacy_settings_file();
+    static bool migrate_legacy_settings_if_needed(const std::string &targetFile, const std::string &legacyFile);
 };
 
 #endif // NOT_POWERFUL_TRANSLATOR_SETTINGS_H

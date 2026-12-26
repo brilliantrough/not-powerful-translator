@@ -11,6 +11,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFont>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -169,9 +170,45 @@ int main(int argc, char *argv[]) {
     CHECK(ukUrl.query().contains("type=1") && usUrl.query().contains("type=2"), "uk/us voice types");
     CHECK(ukUrl.toEncoded().contains("audio=hello%20world"), "voice audio query encoded");
 
-    // 4. Settings OpenAI Base URL rule (no auto /v1) & unknown field preservation
+    // 4. Settings canonical path, legacy migration, OpenAI Base URL rule & unknown field preservation
+    const QString defaultSettingsPath = QString::fromStdString(Settings::resolve_default_settings_file());
+    const QString legacySettingsPath = QString::fromStdString(Settings::resolve_legacy_settings_file());
+    CHECK(defaultSettingsPath.endsWith(QStringLiteral("/not-powerful-translator/settings.json")),
+          "canonical settings path uses kebab-case directory without spaces");
+    CHECK(legacySettingsPath.endsWith(QStringLiteral("/not powerful translator/settings.json")),
+          "legacy settings path preserved for migration");
+
     QTemporaryDir tmp;
     CHECK(tmp.isValid(), "temp dir valid");
+    const std::string migLegacy = (tmp.path() + "/not powerful translator/settings.json").toStdString();
+    const std::string migTarget = (tmp.path() + "/not-powerful-translator/settings.json").toStdString();
+    CHECK(!Settings::migrate_legacy_settings_if_needed(migTarget, migLegacy),
+          "no migration when neither legacy nor target exists");
+    Settings::SETTINGS_FILE = migLegacy;
+    CHECK(Settings::save_settings({{"OPENAI_API_KEY", "sk-migrated"}, {"UNKNOWN_KEEP", 42}}),
+          "seed legacy settings");
+    CHECK(Settings::migrate_legacy_settings_if_needed(migTarget, migLegacy),
+          "migrate legacy settings when target missing");
+    CHECK(QFile::exists(QString::fromStdString(migLegacy)), "legacy file kept as backup after migration");
+    Settings::SETTINGS_FILE = migTarget;
+    Settings::first_flag = true;
+    Settings::read_settings();
+    CHECK(Settings::OPENAI_API_KEY == "sk-migrated" && Settings::data["UNKNOWN_KEEP"] == 42,
+          "migrated settings preserve api key and unknown fields");
+#ifndef Q_OS_WIN
+    const QFileDevice::Permissions perms = QFile::permissions(QString::fromStdString(migTarget));
+    CHECK((perms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0,
+          "Linux settings.json restricted to owner-only permissions (0600)");
+#endif
+    // Target already exists -> must NOT overwrite with legacy content
+    Settings::SETTINGS_FILE = migTarget;
+    CHECK(Settings::save_settings({{"OPENAI_API_KEY", "sk-new-value"}}), "update target settings");
+    CHECK(!Settings::migrate_legacy_settings_if_needed(migTarget, migLegacy),
+          "migration skipped when target already exists");
+    Settings::first_flag = true;
+    Settings::read_settings();
+    CHECK(Settings::OPENAI_API_KEY == "sk-new-value", "existing target settings not overwritten by legacy");
+
     Settings::SETTINGS_FILE = (tmp.path() + "/settings.json").toStdString();
     Settings::first_flag = true;
     Settings::data = {

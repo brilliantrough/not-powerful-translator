@@ -4,9 +4,15 @@
 #include "app/Settings.h"
 
 #include <QDir>
+#include <QFile>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <algorithm>
+
+#ifdef Q_OS_WIN
+#include <Windows.h>
+#include <ShlObj.h>
+#endif
 
 std::string Settings::PROXY_ADDRESS;
 int Settings::PROXY_PORT = 0;
@@ -73,7 +79,96 @@ int int_value(const json &obj, const char *key, int fallback) {
     return obj[key].get<int>();
 }
 
+constexpr const char *kConfigDirName = "not-powerful-translator";
+constexpr const char *kLegacyConfigDirName = "not powerful translator";
+
+QString resolve_config_base_dir() {
+#ifdef Q_OS_WIN
+    PWSTR roamingPath = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roamingPath)) && roamingPath) {
+        const QString resolved = QDir::fromNativeSeparators(QString::fromWCharArray(roamingPath));
+        CoTaskMemFree(roamingPath);
+        if (!resolved.isEmpty())
+            return resolved;
+    }
+    const QString envAppData = qEnvironmentVariable("APPDATA").trimmed();
+    if (!envAppData.isEmpty())
+        return QDir::fromNativeSeparators(envAppData);
+    return QDir::homePath() + QStringLiteral("/AppData/Roaming");
+#else
+    const QString xdgConfig = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation).trimmed();
+    if (!xdgConfig.isEmpty())
+        return xdgConfig;
+    return QDir::homePath() + QStringLiteral("/.config");
+#endif
+}
+
+void tighten_private_file_permissions(const QString &filePath) {
+#ifndef Q_OS_WIN
+    QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#else
+    Q_UNUSED(filePath);
+#endif
+}
+
+bool ensure_private_config_dir(const fs::path &dirPath) {
+    if (dirPath.empty())
+        return true;
+    std::error_code ec;
+    const bool existed = fs::exists(dirPath, ec);
+    if (!existed) {
+        fs::create_directories(dirPath, ec);
+        if (ec)
+            return false;
+#ifndef Q_OS_WIN
+        fs::permissions(
+            dirPath,
+            fs::perms::owner_all,
+            fs::perm_options::replace,
+            ec);
+#endif
+    }
+    return true;
+}
+
 } // namespace
+
+std::string Settings::resolve_default_settings_file() {
+    return (resolve_config_base_dir() + QLatin1Char('/') + QLatin1String(kConfigDirName)
+            + QStringLiteral("/settings.json"))
+        .toStdString();
+}
+
+std::string Settings::resolve_legacy_settings_file() {
+    return (resolve_config_base_dir() + QLatin1Char('/') + QLatin1String(kLegacyConfigDirName)
+            + QStringLiteral("/settings.json"))
+        .toStdString();
+}
+
+bool Settings::migrate_legacy_settings_if_needed(const std::string &targetFile, const std::string &legacyFile) {
+    if (targetFile.empty() || legacyFile.empty() || targetFile == legacyFile)
+        return false;
+    const fs::path targetPath = fs::u8path(targetFile);
+    const fs::path legacyPath = fs::u8path(legacyFile);
+    std::error_code ec;
+    if (fs::exists(targetPath, ec) || !fs::exists(legacyPath, ec))
+        return false;
+    if (!ensure_private_config_dir(targetPath.parent_path()))
+        return false;
+
+    QFile src(QString::fromStdString(legacyFile));
+    if (!src.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray raw = src.readAll();
+    src.close();
+
+    const QString targetQt = QString::fromStdString(targetFile);
+    QSaveFile dst(targetQt);
+    if (!dst.open(QIODevice::WriteOnly) || dst.write(raw) != raw.size() || !dst.commit())
+        return false;
+    tighten_private_file_permissions(targetQt);
+    return true;
+}
 
 std::string Settings::resolve_openai_base_url() {
     std::string url = trim_copy(OPENAI_BASE_URL);
@@ -93,22 +188,15 @@ void Settings::read_settings() {
         return;
 
     if (SETTINGS_FILE.empty()) {
-#ifdef Q_OS_WIN
-        const auto config_dir = QDir::homePath() + "/AppData/Roaming/not powerful translator";
-#else
-        const auto config_dir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-            + "/not powerful translator";
-#endif
-        SETTINGS_FILE = (config_dir + "/settings.json").toStdString();
+        SETTINGS_FILE = resolve_default_settings_file();
+        migrate_legacy_settings_if_needed(SETTINGS_FILE, resolve_legacy_settings_file());
     }
 
     const auto filepath = fs::u8path(SETTINGS_FILE);
     const fs::path dirPath = filepath.parent_path();
 
-    try {
-        fs::create_directories(dirPath);
-    } catch (const fs::filesystem_error &e) {
-        std::cerr << "Error creating directories: " << e.what() << '\n';
+    if (!ensure_private_config_dir(dirPath)) {
+        std::cerr << "Error creating config directory: " << dirPath.string() << '\n';
         return;
     }
 
@@ -241,11 +329,16 @@ void Settings::write_settings() {
 bool Settings::save_settings(const json &settings) {
     if (SETTINGS_FILE.empty())
         return false;
-    QSaveFile output(QString::fromStdString(SETTINGS_FILE));
+    const auto filepath = fs::u8path(SETTINGS_FILE);
+    if (!ensure_private_config_dir(filepath.parent_path()))
+        return false;
+    const QString targetQt = QString::fromStdString(SETTINGS_FILE);
+    QSaveFile output(targetQt);
     const auto bytes = QByteArray::fromStdString(settings.dump(2));
     if (!output.open(QIODevice::WriteOnly)
         || output.write(bytes) != bytes.size() || !output.commit())
         return false;
+    tighten_private_file_permissions(targetQt);
     data = settings;
     return true;
 }
