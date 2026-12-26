@@ -3,8 +3,8 @@
 
 #define NPT_VERSION_MAJOR 3
 #define NPT_VERSION_MINOR 3
-#define NPT_VERSION_PATCH 0
-#define NPT_VERSION_STR "3.3.0"
+#define NPT_VERSION_PATCH 1
+#define NPT_VERSION_STR "3.3.1"
 
 #define NPT_GITHUB_OWNER "brilliantrough"
 #define NPT_GITHUB_REPO "not-powerful-translator"
